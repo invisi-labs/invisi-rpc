@@ -38,18 +38,24 @@ func nativeSettlementFixture(t *testing.T, fault string, counts ...int) (*API, *
 			h.UncleHash = types.CalcUncleHash([]*types.Header{uncle})
 		}
 		h.TxHash = types.DeriveSha(old.Transactions(), trie.NewStackTrie(nil))
+		var receipts types.Receipts
+		for i, tx := range old.Transactions() {
+			r := chain.receipts[tx.Hash()]
+			r.Logs = []*types.Log{}
+			r.GasUsed = 21000
+			r.CumulativeGasUsed = 21000 * uint64(i+1)
+			h.GasUsed = r.CumulativeGasUsed
+			receipts = append(receipts, r)
+		}
+		h.ReceiptHash = types.DeriveSha(receipts, trie.NewStackTrie(nil))
 		b := types.NewBlockWithHeader(h).WithBody(types.Body{Transactions: old.Transactions()})
 		chain.blocks[n] = b
 		parent = b.Hash()
 		stored := store.batches[n]
 		stored.Block.Hash = b.Hash()
 		stored.Block.ParentHash = b.ParentHash()
-		for _, tx := range b.Transactions() {
-			r := chain.receipts[tx.Hash()]
+		for _, r := range receipts {
 			r.BlockHash = b.Hash()
-			r.Logs = []*types.Log{}
-			r.GasUsed = 21000
-			r.CumulativeGasUsed = 21000
 		}
 	}
 	store.head = &store.batches[9+uint64(len(counts))].Block
@@ -116,9 +122,35 @@ func nativeSettlementFixture(t *testing.T, fault string, counts ...int) (*API, *
 		case "eth_getUncleByBlockHashAndIndex":
 			result = uncle
 		case "eth_getTransactionReceipt":
+			if fault == "pruned" || fault == "missing-receipts" {
+				break
+			}
+			if fault == "receipt-error" {
+				return map[string]any{"jsonrpc": "2.0", "id": q.ID, "error": map[string]any{"code": -32000, "message": "upstream failure"}}
+			}
 			var hash common.Hash
 			json.Unmarshal(q.Params[0], &hash)
 			result = chain.receipts[hash]
+		case "eth_getBlockReceipts":
+			if fault == "missing-receipts" {
+				break
+			}
+			if fault != "pruned" {
+				t.Errorf("unexpected block receipt fallback for %q", fault)
+				break
+			}
+			var tag string
+			json.Unmarshal(q.Params[0], &tag)
+			number, err := hexutil.DecodeUint64(tag)
+			if err != nil || chain.blocks[number] == nil {
+				t.Errorf("invalid receipt block tag %q", tag)
+				break
+			}
+			var receipts types.Receipts
+			for _, tx := range chain.blocks[number].Transactions() {
+				receipts = append(receipts, chain.receipts[tx.Hash()])
+			}
+			result = receipts
 		default:
 			t.Errorf("unexpected native request %s", q.Method)
 		}

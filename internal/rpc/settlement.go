@@ -120,7 +120,8 @@ func (a *API) canonicalBlock(ctx context.Context, r SettlementReader, n uint64) 
 }
 
 // GetSettlementOperations returns ascending logical operations under a replayable canonical snapshot.
-// Each request reads at most 16 blocks and 256 receipts; continuation is explicit even for empty pages.
+// Each page processes at most 16 blocks and 256 relevant receipts. A missing
+// hash index can trigger one authenticated receipt bundle per visited block.
 func (a *API) GetSettlementOperations(ctx context.Context, q OperationsQuery) (*OperationsPage, error) {
 	if q.Limit < 1 || q.Limit > 100 {
 		return nil, errors.New("limit must be 1..100")
@@ -227,6 +228,7 @@ replay:
 			return nil, e
 		}
 		transactions := block.Transactions()
+		blockReceipts := settlementBlockReceipts{reader: r, block: block}
 		if c.TxOffset > len(transactions) || c.TxOffset == len(transactions) && (c.TxOffset != 0 || c.Offset != 0) {
 			return nil, errors.New("invalid settlement cursor offset")
 		}
@@ -250,7 +252,7 @@ replay:
 				break replay
 			}
 			receipts++
-			receipt, e := r.TransactionReceipt(ctx, tx.Hash())
+			receipt, e := blockReceipts.at(ctx, c.TxOffset)
 			if e != nil {
 				return nil, e
 			}

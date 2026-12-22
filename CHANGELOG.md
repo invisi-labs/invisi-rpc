@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recover missing historical receipts during settlement range replay using one verified block receipt bundle per affected block and page. Preserve canonical snapshot checks, paging and hash-only lookup behavior.
+
 ## 1.3.8
 
 - Resolve client quotas through an explicit `rateLimit.trustedProxyCIDRs` allowlist and one Nginx-overwritten `X-Real-IP`; ignore all forwarded headers from other peers. Keep malformed proxy metadata in its own limited peer bucket and never derive Pod exemptions from forwarded identities. Retain concurrency, queues, body bounds, timeouts and business/proof validation.
