@@ -26,7 +26,7 @@ const (
 	FormatVersion                     = 4
 	SourceProfile                     = "invisi-core-v1-unified-receipts"
 	ABIHash                           = "692dbb30e90d3434858a0aa0a2717a4409d09094ed517dd156dfde1cbc2add51"
-	DefaultMaxDecompressedBytes int64 = 8 << 30
+	DefaultMaxDecompressedBytes int64 = 0 // No total limit.
 	MaxRecordBytes                    = 64 << 20
 )
 
@@ -228,15 +228,21 @@ type reader struct {
 }
 
 func openReader(f io.Reader, limit int64) (*reader, error) {
-	if limit <= 0 || limit == math.MaxInt64 {
-		return nil, errors.New("snapshot decompressed limit must be positive and below MaxInt64")
+	if limit < 0 || limit == math.MaxInt64 {
+		return nil, errors.New("snapshot decompressed limit must be non-negative and below MaxInt64")
 	}
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		return nil, err
 	}
-	limited := &io.LimitedReader{R: gz, N: limit + 1}
-	r := &reader{gz: gz, limited: limited, lines: bufio.NewReader(limited)}
+	r := &reader{gz: gz}
+	var stream io.Reader = gz
+	if limit > 0 {
+		// Read one extra byte to distinguish an exact fit from an oversized stream.
+		r.limited = &io.LimitedReader{R: gz, N: limit + 1}
+		stream = r.limited
+	}
+	r.lines = bufio.NewReader(stream)
 	rec, err := r.readRecord()
 	if err != nil {
 		gz.Close()
@@ -257,7 +263,7 @@ func (r *reader) readRecord() (record, error) {
 	var line []byte
 	for {
 		piece, err := r.lines.ReadSlice('\n')
-		if r.limited.N == 0 {
+		if r.limited != nil && r.limited.N == 0 {
 			return record{}, errors.New("snapshot exceeds decompressed byte limit")
 		}
 		if len(line)+len(piece) > MaxRecordBytes {

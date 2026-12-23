@@ -77,7 +77,7 @@ Use a positive decimal `ID` without leading zeros, such as `31337`. Every comman
 | `chain add` | `--database-url URL` | PostgreSQL only. See [environment variables](#environment-variables). |
 | `chain add` | `--snapshot FILE` | Optional local snapshot |
 | `chain add` | `--snapshot-sha256 HASH` | Requires `--snapshot`. Supply 64 hex digits with an optional `0x` prefix. |
-| `chain add` | `--snapshot-max-bytes BYTES` | 8589934592 (8 GiB) decompressed. Must be positive and below MaxInt64. |
+| `chain add` | `--snapshot-max-bytes BYTES` | Maximum decompressed bytes. The default `0` allows unlimited total size. A positive limit must be below MaxInt64. |
 | `chain add` | `--snapshot-interval DURATION` | `6h`. Use a nonnegative Go duration or `0s` to disable automatic exports. |
 | `snapshot export` | `--chain ID` | Required for multiple configured chains, optional for one |
 | `snapshot export` | `--output DIRECTORY` | `DATA_DIR/snapshots` |
@@ -215,7 +215,7 @@ Obtain the snapshot and expected digest from a trusted publisher. `--snapshot-sh
 ./bin/invisi-rpc --dir ./new-data run
 ```
 
-1. `chain add` checks the snapshot against the selected deployment, source profile and ABI. It rejects discontinuities, invalid footers and corrupt or truncated files. The default decompressed limit is 8 GiB, with 64 MiB per record. Adjust the total with `chain add --snapshot-max-bytes` and `snapshot inspect --max-bytes`.
+1. `chain add` checks the snapshot against the selected deployment, source profile and ABI. It rejects discontinuities, invalid footers and corrupt or truncated files. Each JSON record is limited to 64 MiB. There is no total decompressed size limit by default. For untrusted snapshots, set `INVISI_RPC_SNAPSHOT_MAX_BYTES` to a positive value for both inspection and import, or use `snapshot inspect --max-bytes` and `chain add --snapshot-max-bytes`.
 2. Import replays the batches locally into an empty store. One transaction rebuilds public trees, nullifiers, Note/Credit projections, registry history and format-5 compact fragments, and saves the checkpoint. Processing time grows with snapshot history. No upstream requests are needed for the import.
 3. `run` checks the checkpoint hash and timestamp against the canonical header and verifies current roots against `rootHistory` before serving restored state. If the upstream has pruned required state, use a newer snapshot or an upstream that retains it. Let indexing resume and [verify the finalized anchor](#check-compact-history-readiness).
 

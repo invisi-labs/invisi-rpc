@@ -27,19 +27,13 @@ then publishes the checksum sidecar and finally `latest.json`, each through a
 synced temporary file and atomic rename. Readers can follow `latest.json` only
 after all referenced files are durable. Export does not remove older snapshots.
 
-`Inspect` scans the complete stream and returns its validated header with the
-footer checkpoint attached. `InspectContext` also accepts a cancellation context
-and decompressed byte cap for large-file inspection. `Restore` optionally accepts an expected compressed
-file SHA256, which is checked before database import starts and checked again
-against the bytes read during restore. An independently trusted checksum is
-needed to authenticate the downloaded file; a sidecar from the same untrusted
-server only detects accidental corruption.
+`Inspect` scans the stream and returns the validated header and footer checkpoint.
+`Restore` checks the optional SHA256 before import and again during replay.
+Use an independently trusted checksum to authenticate the compressed file.
 
-`InspectWithLimit` and `RestoreWithLimit` accept a decompressed byte cap. The
-default is 8 GiB, with a separate 64 MiB maximum JSON record size on both export
-and import. These limits bound decompression and single-record allocation.
-Malformed, truncated, over-limit, mismatched, or noncontiguous streams return an
-error; storage rolls back the entire restore.
+Inspection and restore have no total size limit by default (`0`). A positive limit
+caps decompressed bytes. Each JSON record is limited to 64 MiB on export and
+import. Invalid or oversized input rolls back the entire restore.
 
 A snapshot is not a cryptographic proof of the chain's complete history. Parent
 hash continuity does not establish canonicality without a trusted chain anchor.

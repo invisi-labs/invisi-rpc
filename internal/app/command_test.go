@@ -189,7 +189,7 @@ func TestCommandInvalidSelectionsBeforeDatabaseChanges(t *testing.T) {
 		extra []string
 		want  string
 	}{
-		{"031337", nil, "canonical"}, {"999", nil, "999"}, {"31337", []string{"--rpc", "file:///tmp/test"}, "--rpc"}, {"31337", []string{"--rpc", "https:///"}, "--rpc"}, {"31337", []string{"--snapshot-sha256", strings.Repeat("0", 64)}, "requires --snapshot"}, {"31337", []string{"--snapshot-max-bytes", "0"}, "must be positive"}, {"31337", []string{"--database-url", "postgres://localhost/test"}, "requires --database postgres"},
+		{"031337", nil, "canonical"}, {"999", nil, "999"}, {"31337", []string{"--rpc", "file:///tmp/test"}, "--rpc"}, {"31337", []string{"--rpc", "https:///"}, "--rpc"}, {"31337", []string{"--snapshot-sha256", strings.Repeat("0", 64)}, "requires --snapshot"}, {"31337", []string{"--snapshot-max-bytes", "-1"}, "must be non-negative"}, {"31337", []string{"--database-url", "postgres://localhost/test"}, "requires --database postgres"},
 	} {
 		t.Run(test.want+test.id, func(t *testing.T) {
 			dir := initDirectory(t)

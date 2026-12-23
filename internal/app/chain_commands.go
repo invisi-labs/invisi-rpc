@@ -49,7 +49,7 @@ func chainCommand(output io.Writer) *cli.Command {
 			&cli.StringFlag{Name: "database-url", Sources: cli.EnvVars("INVISI_RPC_DATABASE_URL", "DATABASE_URL")},
 			&cli.StringFlag{Name: "snapshot", Sources: cli.EnvVars("INVISI_RPC_SNAPSHOT")},
 			&cli.StringFlag{Name: "snapshot-sha256", Sources: cli.EnvVars("INVISI_RPC_SNAPSHOT_SHA256")},
-			&cli.Int64Flag{Name: "snapshot-max-bytes", Value: snapshot.DefaultMaxDecompressedBytes, Sources: cli.EnvVars("INVISI_RPC_SNAPSHOT_MAX_BYTES")},
+			snapshotLimitFlag("snapshot-max-bytes"),
 			&cli.StringFlag{Name: "snapshot-interval", Value: "6h", Sources: cli.EnvVars("INVISI_RPC_SNAPSHOT_INTERVAL")},
 		}, Action: func(ctx context.Context, c *cli.Command) error { return addChain(ctx, c, output) }},
 		{Name: "remove", ArgsUsage: "ID", Action: func(ctx context.Context, c *cli.Command) error { return mutateChain(ctx, c, output, false) }},
@@ -119,8 +119,8 @@ func addChain(ctx context.Context, c *cli.Command, output io.Writer) error {
 		return err
 	}
 	limit := c.Int64("snapshot-max-bytes")
-	if limit <= 0 || limit == math.MaxInt64 {
-		return errors.New("--snapshot-max-bytes must be positive and below MaxInt64")
+	if limit < 0 || limit == math.MaxInt64 {
+		return errors.New("--snapshot-max-bytes must be non-negative and below MaxInt64")
 	}
 	source, digest := c.String("snapshot"), c.String("snapshot-sha256")
 	if digest != "" && source == "" {

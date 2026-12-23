@@ -26,6 +26,15 @@ func dataDirFlag() *cli.StringFlag {
 	return &cli.StringFlag{Name: "dir", Value: DefaultDataDir, Sources: cli.EnvVars("INVISI_RPC_DATA_DIR"), Usage: "Service data directory"}
 }
 
+func snapshotLimitFlag(name string) *cli.Int64Flag {
+	return &cli.Int64Flag{
+		Name:    name,
+		Value:   snapshot.DefaultMaxDecompressedBytes,
+		Sources: cli.EnvVars("INVISI_RPC_SNAPSHOT_MAX_BYTES"),
+		Usage:   "Maximum decompressed snapshot bytes (0 for unlimited)",
+	}
+}
+
 func selectedDataDir(c *cli.Command) string {
 	if value := c.String("dir"); value != "" {
 		return value
@@ -109,7 +118,7 @@ func Command(output io.Writer) *cli.Command {
 				_, err = fmt.Fprintln(output, path)
 				return err
 			}},
-			{Name: "inspect", Usage: "Validate a snapshot and display its deployment and checkpoint", ArgsUsage: "SNAPSHOT_FILE", Flags: []cli.Flag{&cli.Int64Flag{Name: "max-bytes", Sources: cli.EnvVars("INVISI_RPC_SNAPSHOT_MAX_BYTES"), Value: snapshot.DefaultMaxDecompressedBytes}}, Action: func(ctx context.Context, c *cli.Command) error {
+			{Name: "inspect", Usage: "Validate a snapshot and display its deployment and checkpoint", ArgsUsage: "SNAPSHOT_FILE", Flags: []cli.Flag{snapshotLimitFlag("max-bytes")}, Action: func(ctx context.Context, c *cli.Command) error {
 				if c.Args().Len() != 1 {
 					return errors.New("provide exactly one snapshot file")
 				}
