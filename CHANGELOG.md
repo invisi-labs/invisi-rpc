@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
-- **Breaking change** — `invisi_getEvents` now returns sparse, paginated results in either direction. Use `covered` to track completed heights and `nextCursor` to continue the scan. Without `blockHash`, the first page caps the range at the locally verified finalized height. [API and examples](api.md#compact-history)
-- **Database upgrade** — SQLite and PostgreSQL indexes upgrade from format 4 to 5 on open. The indexer and snapshot importer build compact data during block writes. Snapshot format 4 is unchanged. [Stop older writers before upgrading](cammand.md#compact-history-upgrade).
+- **Breaking change** — `invisi_getEvents` now returns sparse, paginated results in either direction. Use `covered` to track completed heights and `nextCursor` to continue the scan. Without `blockHash`, the first page caps the range at the locally verified finalized height. [API and examples](https://github.com/invisi-labs/invisi-rpc/blob/v1.4.0/api.md#compact-history)
+- **Database upgrade** — SQLite and PostgreSQL indexes upgrade from format 4 to 5 on open. The indexer and snapshot importer build compact data during block writes. Snapshot format 4 is unchanged. [Stop older writers before upgrading](https://github.com/invisi-labs/invisi-rpc/blob/v1.4.0/cammand.md#compact-history-upgrade).
 - **Settlement replay** — When a receipt is missing by transaction hash, range queries recover it from a verified block receipt bundle, fetched once per affected block per page. Hash-only lookups are unchanged.
 
 ## 1.3.8

@@ -6,7 +6,7 @@ Invisi RPC indexes public Invisi events on EVM chains and serves them through a 
 
 ## Compact history
 
-**Unreleased breaking change.** `invisi_getEvents` returns a page of public changes and an explicit coverage interval. Older clients expecting a flat event array must update their response handling. The Note and Credit range methods keep their existing contracts.
+**Breaking change in v1.4.0.** `invisi_getEvents` returns a page of public changes and an explicit coverage interval. Older clients expecting a flat event array must update their response handling. The Note and Credit range methods keep their existing contracts.
 
 - Request up to 1,000,000 consecutive heights in either direction. Without `blockHash`, the first page stops at the locally verified finalized height if it falls below the requested end. Supply the hash of `toBlock` to require that exact endpoint.
 - Follow `nextCursor` with the original request. Record only fully processed `covered` intervals, including empty heights. Request any outstanding heights in a new scan. See the [request and response examples](api.md#compact-history).
