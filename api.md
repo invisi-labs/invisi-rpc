@@ -1,12 +1,12 @@
 # Invisi RPC API
 
-This is the public HTTP and JSON-RPC reference for this source checkout. Operator commands, configuration, database setup, snapshots and CLI environment variables stay in [cammand.md](cammand.md). The service indexes public chain facts; it never accepts wallet keys, note openings, signing requests, proof witnesses or transaction submissions.
+Invisi RPC serves read-only public chain data over HTTP and JSON-RPC. For node setup, database upgrades and snapshots, see the [CLI reference](cammand.md). For `invisi_getEvents` requests and pagination, see [Compact history](#compact-history).
 
 ## Compatibility and deployment identity
 
-The API namespace is `v1`, on-chain Protocol `VERSION()` is `"1"`, and this checkout pins `github.com/invisi-labs/invisi-sdk-go/protocol v1.3.6` and go-ethereum `v1.17.2` in [go.mod](go.mod). These are independent of the server binary release. Pin a tagged binary/archive checksum or container digest for reproducibility, and independently pin the expected chain ID, Protocol address, runtime code hash and deployment start block. A version response alone does not authenticate a deployment.
+The API namespace is `v1` and the on-chain Protocol `VERSION()` is `"1"`. The server pins `github.com/invisi-labs/invisi-sdk-go/protocol v1.3.6` and go-ethereum `v1.17.2` in [go.mod](go.mod). These are independent of the server binary release. Pin a tagged binary/archive checksum or container digest for reproducibility, and independently pin the expected chain ID, Protocol address, runtime code hash and deployment start block. A version response alone does not authenticate a deployment.
 
-The `deployment` object uses the shared contract profile:
+The `deployment` object uses the shared contract profile.
 
 ```json
 {
@@ -60,7 +60,7 @@ Use positional arrays: `{"jsonrpc":"2.0","id":1,"method":"invisi_getVersion","pa
 | `-32103` | A single transaction at the next height exceeds the compact page limits. Leave a gap until the full height has been independently recovered. |
 | `-32104` | Inconsistent compact index or finality. Stop accepting coverage and investigate. |
 
-A normal API-returned error has `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Request rejected"}}` and no result. The public adapter sanitizes all API-returned errors, including authored semantic validation messages and backend/upstream diagnostics. The compact method maps only locally classified errors to its public codes and maps other backend failures to `-32000`. The general adapter preserves an existing `ErrorCode()` (including wrapped coded errors), otherwise uses `-32000`, and omits untrusted error data. Internal Go callers retain detailed errors. Geth's own parse/envelope/method/argument decoding errors occur outside the adapter and retain their standard messages/codes. Success values, nulls, typed pending reasons and confirmation evidence remain unchanged. The method-specific failure conditions below describe behavior, not public error-message strings; use the code and method context rather than substring matching. No business codes were reassigned for cross-service uniformity.
+A normal API-returned error has `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Request rejected"}}` and no result. The public adapter sanitizes all API-returned errors, including authored semantic validation messages and backend/upstream diagnostics. The compact method maps only locally classified errors to its public codes and maps other backend failures to `-32000`. The general adapter preserves an existing `ErrorCode()` (including wrapped coded errors), otherwise uses `-32000`, and omits untrusted error data. Internal Go callers retain detailed errors. Geth's own parse/envelope/method/argument decoding errors occur outside the adapter and retain their standard messages/codes. The method-specific failure conditions below describe behavior, not public error-message strings; use the code and method context rather than substring matching. No business codes were reassigned for cross-service uniformity.
 
 | Wire type | Encoding |
 | --- | --- |
@@ -72,13 +72,13 @@ A normal API-returned error has `{"jsonrpc":"2.0","id":1,"error":{"code":-32000,
 | ABI event uint256/uint64 | Decimal strings; uint16/uint8 remain JSON numbers outside compact history |
 | Settlement operation integers | Decimal strings (including blockNumber/timestamp/tree/leaf indices); see operation schema below |
 
-Clients must preserve integer precision; JSON uint64 fields can exceed JavaScript's safe integer range. Decode using an integer-preserving parser when needed. A commitment must additionally be nonzero and a canonical BN254 scalar for Note/Credit lookup. Nullifier consumption methods require nonzero hashes. Generic Go-decoded query objects retain their existing unknown-field behavior; only operation queries and the Note finality selector explicitly reject unknown object fields. Do not assume Provenance's stricter duplicate-field/envelope policy applies here.
+Preserve integer precision. JSON uint64 fields can exceed JavaScript's safe integer range. Decode using an integer-preserving parser when needed. A commitment must additionally be nonzero and a canonical BN254 scalar for Note/Credit lookup. Nullifier consumption methods require nonzero hashes. Unknown-field handling depends on the method. Operation queries, the Note finality selector and `invisi_getEvents` reject unknown fields. The [compact request](#request) also rejects duplicate keys and requires exact field names.
 
 ## Shared response schemas
 
 `Root` is `{treeId,leafCount,root,block}`. `Membership` is `{anchor:Root,leafIndex,commitment,siblings:[Hash,...]}` (the field is `anchor`, not `root`); the fixed-depth physical NoteTree proof has 16 siblings. `NoteOutput` is `{block,treeId,leafIndex,commitment,token,ciphertext,clue,transactionHash,logIndex,kind}`. `CreditState` has the same metadata but replaces ciphertext/clue with `deliveries:[{ciphertext,clue},{ciphertext,clue}]` in on-chain owner/spender order. No recipient attribution is inferred.
 
-`Event` is `{block,name,transactionHash,logIndex,data}`. `data` is the normalized ABI event argument object from the pinned [Core ABI](../invisi-sdk-go/protocol/contracts/abi/InvisiCore.abi.json); nested structs use lower-camel keys, addresses/bytes are hex, and uint256/uint128/uint64 are decimal strings. This schema applies to raw batch events and Credit transitions; consumers should use the ABI corresponding to their pinned server version rather than assume an event-specific universal schema. Note receipts correlate `NoteOperation`, `NoteOutputs`, `NoteStateTransition`, `PublicDeposit` and `PublicWithdrawal` by `operationId`; `TransactAggregated.operationIds` records member order. Credit transitions select `CreditCreated`, `CreditDraw`, `CreditStateTransition`, `CreditUpdated`, `CreditRevoked`. Creation with an initial payment emits `CreditCreated` plus `CreditDraw`; the merchant Note remains an ordinary Note.
+`Event` is `{block,name,transactionHash,logIndex,data}`. `data` is the normalized ABI event argument object from the Core ABI loaded by the [protocol decoder](internal/protocol/decoder.go); nested structs use lower-camel keys, addresses/bytes are hex, and uint256/uint128/uint64 are decimal strings. This schema applies to raw batch events and Credit transitions; consumers should use the ABI corresponding to their pinned server version rather than assume an event-specific universal schema. Note receipts correlate `NoteOperation`, `NoteOutputs`, `NoteStateTransition`, `PublicDeposit` and `PublicWithdrawal` by `operationId`; `TransactAggregated.operationIds` records member order. Credit transitions select `CreditCreated`, `CreditDraw`, `CreditStateTransition`, `CreditUpdated`, `CreditRevoked`. Creation with an initial payment emits `CreditCreated` plus `CreditDraw`; the merchant Note remains an ordinary Note.
 
 `Batch` is `{block,logs,events,createdTrees,insertions,outputs,creditStates,creditNullifiers,nullifiers}` with optional `header`, `registrations` and `broadcasters`. `header`, when present, is the complete original Ethereum header (hex quantities and fork fields), validated against `block`. Legacy indexed batches and snapshots can omit it. `logs` use Ethereum log JSON (hex quantities such as logIndex/blockNumber); normalized projections use the types above. Insertion entries are `{treeId,startLeafIndex,commitments,logIndex}`. Receiving-key updates are `{walletIdentity,viewingPublicKey,clueKey,nonce,logIndex}` (nonce decimal string). Broadcaster updates are `{operator,endpoint?,metadataURI?,quoteSigner,feeRecipient,enabled?,logIndex}`. Absent optional collections may be omitted; underlying nil collections may be JSON null. The typed per-transaction APIs below make explicit empty-array guarantees after indexing.
 
@@ -118,32 +118,172 @@ Business methods use the literal `invisi_` prefix; `rpc_modules` is the Geth met
 
 ## Compact history
 
-This checkout replaces the former `invisi_getEvents` array contract. Pin the deployment from `invisi_getStatus`. The requested interval must start at or above the earliest configured contract start and span at most 1,000,000 inclusive heights before any shortening. The existing status response can help plan scans. It need not be fetched for each page.
+`invisi_getEvents` returns a page of public protocol changes. The indexer prepares event arguments from the original logs when it stores a block. A scan reads the local database. Clients can discover changes without fetching individual transaction receipts.
 
-- **Automatic range**. Omit `blockHash`. The first database snapshot sets the endpoint to the lesser of `toBlock` and the accepted finalized height on the indexed branch. Forward scans start at `fromBlock` and backward scans start at that effective endpoint. With a healthy index and a verified anchor below `fromBlock`, the result has `covered:null`, `blocks:[]` and `nextCursor:null`. Keep the entire request pending and retry later.
-- **Explicit endpoint**. Supply the nonzero hash of the original `toBlock`, including for backward scans. An unverified endpoint returns `-32101`. A verified endpoint with a different hash returns `-32102`. Explicit `null`, a zero hash or an invalid hash is a parameter error.
-- **Continuation**. Repeat the original fields, including the original `toBlock` and the presence or absence of `blockHash`, adding the previous `nextCursor` as `cursor`. The authenticated cursor pins the effective height and hash, direction and next position. Newer heights wait for another round. A replica that has yet to verify the fixed endpoint cannot shorten the scan again.
+### Request
 
-Each events page uses the local database and makes zero upstream requests. The service checks the index version, checkpoint, accepted finalized anchor, conflict flag and endpoint hashes, then rechecks them in a fresh snapshot. A normal advance preserves a previously finalized range.
+Pin the deployment with `invisi_getDeployment` or `invisi_getStatus`. Pass one object in the `params` array. Field names are case-sensitive. Unknown fields, duplicate keys and explicit `null` values fail with `-32602`.
 
-The background indexer verifies native heads even when caught up. The worker must complete a successful step with verified latest and finalized heads after startup or replacement. A failed step, missing verification or a gap longer than the configured poll interval plus the 30-second step timeout suspends compact reads until successful verification. A temporary regression preserves the accepted anchor. An established hash conflict remains fenced across restarts. A live status read cannot advance the anchor or reopen compact reads.
+| Field | Required | Value |
+| --- | --- | --- |
+| `fromBlock` | Yes | Inclusive lower height, at or above the earliest configured contract start |
+| `toBlock` | Yes | Inclusive upper height, at least `fromBlock` |
+| `direction` | Yes | `forward` visits heights in ascending order. `backward` visits them in descending order. |
+| `blockHash` | No | Nonzero 32-byte hash of the requested `toBlock` in either direction |
+| `cursor` | On continuation | Exact nonempty `nextCursor` string from the previous page |
+
+Both heights must be JSON integers between 0 and 9,007,199,254,740,991. The requested range can span up to 1,000,000 heights, counting both endpoints. The server checks this limit before shortening the range.
+
+- **Automatic endpoint.** Omit `blockHash`. The first page selects the lower of `toBlock` and the locally accepted finalized height. A backward scan starts at that effective endpoint.
+- **Exact endpoint.** Supply `blockHash`. The index must have verified the requested end. An unavailable endpoint returns `-32101` and a hash mismatch returns `-32102`. The server never shortens an explicit range.
+
+### Coverage and continuation
+
+Each result includes `compactVersion` (currently `1`), `chainId` (decimal string), `protocolAddress`, `direction`, `covered`, `blocks` and `nextCursor`. Track progress by **fully processed coverage**. The number of returned blocks can be zero even when the page covers a large interval.
+
+| Response | Meaning | Client action |
+| --- | --- | --- |
+| `covered` is an object | The page completes every height from `from` through `through`, inclusive. `endHash` identifies `through` in both directions. | After processing and verification, record the interval, including empty heights. |
+| `covered: null` with a cursor | The page returns part of a height. | Buffer the fragments and continue. Leave coverage unchanged. |
+| `covered: null`, `blocks: []` and `nextCursor: null` | The healthy index has an accepted anchor below `fromBlock`. | Keep the entire request pending and retry later. |
+| Error or timeout | The request established no new coverage. | Preserve previous progress and follow the [error guidance](#json-rpc-envelope-types-and-errors). |
+
+If `nextCursor` is a string, repeat the **original** bounds and direction and pass that string as `cursor`. Keep `blockHash` unchanged if supplied, or continue to omit it. The cursor fixes the effective end height and hash for the whole scan. A lagging replica cannot shorten the range again. A change to the request, deployment, cursor key or format invalidates the cursor.
+
+`nextCursor: null` ends this scan. Subtract the union of processed intervals from the original request and start a new scan without a cursor for any gaps. This also handles heights that finalized after the first page.
+
+### Empty interval
+
+Suppose the locally verified height is 110000 and no protocol events occurred from 100001 through 110000.
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"invisi_getEvents","params":[{"fromBlock":100001,"toBlock":120000,"direction":"forward"}]}
 ```
 
-For a healthy local anchor at 110000 with no changes since 100001, this response leaves 110001–120000 pending.
-
 ```json
-{"jsonrpc":"2.0","id":7,"result":{"compactVersion":1,"chainId":"97","protocolAddress":"0x1111111111111111111111111111111111111111","direction":"forward","covered":{"from":100001,"through":110000,"endHash":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"blocks":[],"nextCursor":null}}
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "result": {
+    "compactVersion": 1,
+    "chainId": "97",
+    "protocolAddress": "0x1111111111111111111111111111111111111111",
+    "direction": "forward",
+    "covered": {
+      "from": 100001,
+      "through": 110000,
+      "endHash": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "blocks": [],
+    "nextCursor": null
+  }
+}
 ```
 
-- Include `fromBlock`, `toBlock` and `direction` exactly once. Only `blockHash` and `cursor` are optional. Use safe nonnegative JSON integers for heights. A changed deployment, range, mode, direction, key or format invalidates the cursor.
-- `blocks` contains only indexed changes from Core and configured registries after their respective start heights. Each entry is `{height,hash,parentHash,timestamp,part,parts,transactions}`. A transaction is `{txIndex,txHash,changes}`. Each change is `{logIndex,emitter,name,args}`, with the full named public ABI arguments including delivery ciphertexts and clues. All ABI integers use decimal strings. Arrays preserve order and tuple members retain their ABI names. Positions are original numeric chain indices.
-- `forward` and `backward` order heights ascending and descending respectively. Within each height, zero-based parts, transactions and logs always advance in ascending order. Assemble all parts before applying that height. Transactions remain intact. The server targets 2 MiB of uncompressed JSON result per page, reserves 4,096 bytes for the envelope and enforces 8 MiB, 9,999 changes and 2,048 fragments as hard page limits. An individual larger height can travel alone or split across pages. Send large calls individually.
-- `covered` describes the fully delivered contiguous interval on this page, including empty heights. Its `endHash` belongs to `through`. On a fragment-only page, `covered:null` and a non-null cursor allow resuming the unfinished height without advancing coverage.
-- `nextCursor:null` ends this round. Merge only verified, fully processed intervals. Compute missing heights by subtracting the union of these intervals from the original request in either direction. Start a new request without a cursor for outstanding heights. No error, timeout or null coverage establishes absence.
-- Public data enables local discovery. Validate chain identity, anchors and relevant transactions and state independently. The endpoint makes no cryptographic completeness claim. To audit omissions, compare all relevant deployment logs on an independent node, including intervals with no returned changes.
+This page covers 10,000 heights. Heights 110001–120000 remain pending.
+
+### Nonempty interval
+
+This [local test fixture](internal/rpc/zero_token_revocation_test.go) requests the exact hash of block 10. A fee-free Credit pre-revocation appears in the result even though it creates no Note.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "method": "invisi_getEvents",
+  "params": [
+    {
+      "fromBlock": 10,
+      "toBlock": 10,
+      "blockHash": "0x5cbcbdd9bbdebb30fb0eb2e9d371b8a4accfa8aac2792a3218701845b8005878",
+      "direction": "forward"
+    }
+  ]
+}
+```
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 9,
+  "result": {
+    "compactVersion": 1,
+    "chainId": "56",
+    "protocolAddress": "0x1111111111111111111111111111111111111111",
+    "direction": "forward",
+    "covered": {
+      "from": 10,
+      "through": 10,
+      "endHash": "0x5cbcbdd9bbdebb30fb0eb2e9d371b8a4accfa8aac2792a3218701845b8005878"
+    },
+    "blocks": [
+      {
+        "height": 10,
+        "hash": "0x5cbcbdd9bbdebb30fb0eb2e9d371b8a4accfa8aac2792a3218701845b8005878",
+        "parentHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "timestamp": 110,
+        "part": 0,
+        "parts": 1,
+        "transactions": [
+          {
+            "txIndex": 0,
+            "txHash": "0x7cb91364d56d7fd93efe1957835243f1ce7b3fbb9cb0a423ff1445e53f8e6275",
+            "changes": [
+              {
+                "logIndex": 0,
+                "emitter": "0x1111111111111111111111111111111111111111",
+                "name": "CreditRevoked",
+                "args": {
+                  "feeAmount": "0",
+                  "feeRecipient": "0x0000000000000000000000000000000000000000",
+                  "grantId": "1",
+                  "owner": "0x0000000000000000000000000000000000000123",
+                  "token": "0x0000000000000000000000000000000000000000"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "nextCursor": null
+  }
+}
+```
+
+Each entry in `blocks` represents one fragment of a height with indexed changes from Core or a configured registry, starting at the respective contract's deployment height. `txIndex` and `logIndex` retain the numeric positions on the chain. Each change includes the emitting address, event name and full public ABI arguments, including ciphertexts and clues where present. In `args`, ABI integers are decimal strings, tuple fields retain their names and arrays retain their order.
+
+### Backward pagination
+
+In the [pagination test](internal/rpc/compact_auto_db_test.go), the first request spans heights 10–19. The index has reached 17 and verified finality through 16. The endpoint stays at 16 even when the verified height advances to 19 between pages.
+
+```json
+{"jsonrpc":"2.0","id":10,"method":"invisi_getEvents","params":[{"fromBlock":10,"toBlock":19,"direction":"backward"}]}
+```
+
+On the second request, replace `<nextCursor>` with the first page's token. Keep `toBlock` at 19.
+
+```json
+{"jsonrpc":"2.0","id":11,"method":"invisi_getEvents","params":[{"fromBlock":10,"toBlock":19,"direction":"backward","cursor":"<nextCursor>"}]}
+```
+
+| Request | `covered.from` | `covered.through` | Heights in `blocks` | `nextCursor` |
+| --- | ---: | ---: | --- | --- |
+| First page | 13 | 16 | 15 | Token |
+| Continuation | 10 | 12 | 12 | `null` |
+| New backward scan of 17–19 without a cursor | 17 | 19 | 19, 17 | `null` |
+
+### Ordering and limits
+
+Only height order changes with direction. Within a height, fragments (`part` from 0 to `parts - 1`), transactions and logs always arrive in ascending order. The server keeps each transaction intact. Collect every fragment before applying a height. A page can complete earlier heights and carry part of the next one.
+
+The server targets 2 MiB of uncompressed JSON per result and reserves 4,096 bytes for the envelope, cursor and separators. Hard limits per page are 8 MiB, 9,999 changes and 2,048 fragments. A large block may occupy a page alone or span several pages. If a single transaction exceeds the limits, the server returns `-32103` when it reaches that transaction. Send large calls individually.
+
+### Verification and availability
+
+The background indexer verifies native heads even when caught up. A worker must successfully verify the latest and finalized heads after startup or replacement. A failed step, missing verification or a gap longer than the poll interval plus the 30-second step timeout suspends compact reads until verification succeeds. A temporary regression preserves the accepted anchor. Confirmed finality conflicts block reads across restarts. Calling `invisi_getStatus` samples live heads and cannot advance the stored anchor or restore compact reads.
+
+Each page checks the local index format, checkpoint, accepted finalized anchor, conflict state and endpoint hashes and rechecks them in a fresh database snapshot. These checks protect the server's view of the indexed branch. A coverage interval carries no cryptographic proof of completeness. Independently verify deployment identity, anchors, relevant transactions and state. To audit omissions, compare all relevant contract logs with an independent node, including intervals where `blocks` is empty.
 
 ## Ranges, null and transaction availability
 
@@ -159,9 +299,7 @@ Broadcaster records are `{operator,endpoint,metadataURI,quoteSigner,feeRecipient
 
 Registration/enabled flags are operator declarations, not endorsement, endpoint health, quote validity or safety guarantees. The RPC never calls those endpoints. Verify signed quotes independently. Registered receiving keys reflect indexed public events and the returned indexed head; they are not contract storage proofs. Verify independently or trust the selected RPC. Polling and reorg rollback restore history; null registration during recent synchronization is not immediate chain-wide absence. New updates appear once indexing reaches their canonical block. Indexing follows latest immediately; this availability is separate from native safe/finalized evidence.
 
-## Restricted read gateway
-
-### Complete historical headers
+## Complete historical headers
 
 `invisi_getBlockHeaders` reads one inclusive indexed range, with both heights at most `9223372036854775807`. The response includes the same version and full deployment pins as other trusted chain responses. Each `header` retains the original Ethereum JSON fields, including zero-valued seal fields and all applicable fork fields. `headerHash` binds its full RLP hash; `range.blockHash` is the last header's hash. Results are ordered and complete: no partial success or reconstructed simplified headers.
 
@@ -171,9 +309,11 @@ A successful warm range uses one consistent database statement snapshot, includi
 
 Error `-32004` means indexed/header history is unavailable (for example a range beyond the checkpoint or a backend with no historical header support). An old server may return `-32601`. SDKs may use these two explicit errors to restart the whole read through live headers. Corruption, incomplete original header fields, conflicting finality, provider failures and invalid ranges are ordinary rejected requests, never missing-history compatibility errors. Public diagnostics remain sanitized. Range responses obey the existing 8 MiB size limit; header material itself is bounded to 7 MiB. Clients above JavaScript's exact integer range must use an integer-preserving encoder or the live hex-height gateway.
 
-`invisi_readChainState` returns `{apiVersion,protocolVersion,deployment,data,receipt,pending,header?,headerHash?,transaction?}`. `data` is hex bytes (empty `"0x"`); receipt is null when inapplicable/not found; pending defaults false. Geth headers, receipts and transaction objects retain Ethereum JSON hex quantities and fork-dependent optional fields; they do not use normalized Block encoding. `headerHash` is a Hash field and may be the zero hash when no header is returned. The SDK trusted providers validate relevant hash bindings.
+## Restricted read gateway
 
-`kind` is required and is one of:
+`invisi_readChainState` returns `{apiVersion,protocolVersion,deployment,data,receipt,pending,header?,headerHash?,transaction?,transactionFrom?}`. `data` is hex bytes (empty `"0x"`); receipt is null when inapplicable/not found; pending defaults false. Geth headers, receipts and transaction objects retain Ethereum JSON hex quantities and fork-dependent optional fields; they do not use normalized Block encoding. `headerHash` is a Hash field and may be the zero hash when no header is returned. The SDK trusted providers validate relevant hash bindings.
+
+The request must specify one of the following `kind` values.
 
 | kind | Required fields | Read/result |
 | --- | --- | --- |
@@ -182,6 +322,8 @@ Error `-32004` means indexed/header history is unavailable (for example a range 
 | `call` | nonzero address, data | Allowed `eth_call`, result bytes in data; optional from, gas |
 | `receipt` | nonzero transactionHash | Receipt or null; receipt txHash/height and canonical header binding checked |
 | `transaction` | nonzero transactionHash | Transaction and pending flag, absent transaction on not found; hash checked; requires upstream transaction-read capability |
+
+For `kind: "transaction"`, the server returns `transactionFrom` alongside a transaction after verifying the hash and recovering the sender from the signature. Invalid signatures fail. Protected transactions must match the configured chain ID. Unprotected legacy transactions have no signed chain ID. The submitter may differ from the funding owner or an inner-call sender. Check the canonical receipt separately.
 
 `block` defaults to latest (also accepts empty string), or `safe`, `finalized`, or a canonical hex quantity fitting nonnegative int64. It is parsed even for receipt/transaction but those reads are by hash. No pending block selector. `gas` is a JSON uint64, maximum 30,000,000; 0/omitted uses that maximum for calls. `data` maximum is 128 KiB. Returned data maximum is 1 MiB; the complete response is also checked against 8 MiB. Extra kind-irrelevant fields are not uniformly rejected; they do not create extra operations.
 
@@ -231,9 +373,19 @@ The cross-language wire fixture is `internal/rpc/testdata/note-confirmation.json
 
 Every Operation contains `chainId`, `protocolAddress`, `blockNumber`, `blockHash`, `parentHash`, `timestamp`, `txHash`, `operationIndex`, optional `memberIndex`, `logIndex`, `kind`, `tokenAddress`, `mainCircuitCapacity`, `publicInputs`, `noteNullifiers`, `creditNullifiers`, `noteOutputs`, `creditOutputs`, `grantRefs`, `funding`, `withdrawalAmount`, `feeAmount`, `feeRecipient`, `success`, `operationDigest`, and optional `unsupportedReason`. Integer values are decimal strings; hashes/addresses use hex; success is boolean. `publicInputs` and nullifiers are Hash arrays. Note outputs use `{noteCommitment,treeId,leafIndex,amount?}`; Credit outputs use `{creditCommitment,treeId,leafIndex}`. Grant refs use `{payerIndex,grantId}`. Funding entries use `{payer,tokenAddress,amount}`. Private output amounts are absent. Never substitute a Note commitment field for the distinct Credit commitment field. The exact shared wire fixture is [settlement-statements.json](internal/rpc/testdata/settlement-statements.json).
 
+For `createCredit` with an initial payment, `funding` shows the owner's gross debit, `feeAmount` and `feeRecipient` describe the service fee, `noteOutputs[0].amount` is the net merchant amount, and `creditOutputs` contains the resulting Credit state. Credit nullifiers identify consumed states. Check grant status separately.
+
+### Credit grant status
+
+A grant is identified by `(chainId, Core, owner, token, grantId)`. Supply `grantId` as a positive uint128 decimal string without leading zeros or a sign. `invisi_getCreditStatus` returns `0` for unknown, `1` for active and `2` for permanently disabled. Creation requires status `0`. Revoking an unknown ID changes its status directly to `2`. Historical queries use the last transition through the selected canonical block. Rollbacks remove orphaned transitions.
+
+A fee-free pre-revocation may specify the zero token address. The indexer records the event and advances the checkpoint. The resulting status `2` is queryable. Creation, payment and paid revocation still require a nonzero token. Owners must be nonzero and token encodings must be valid.
+
+Index format 5 and snapshot format 4 require the uint128 Core events and ABI. The service rejects format-3 databases and snapshots, retired shard/slot topics and normalized legacy grant events. The allocation and bitmap methods have been removed. Rebuild incompatible history in a separate database from the current Core deployment start. See [database upgrades](cammand.md#compact-history-upgrade).
+
 ## Private recovery and public encrypted data
 
-Clients fetch Note updates and Credit transitions, detect/decrypt locally, recompute commitments, verify paths, authenticate roots and check the appropriate derived nullifier. RPC never receives account detection keys. Status intentionally has no detectionEnabled/detectionBits; legacy detection fields in chain configuration are rejected. Missing results are not cryptographic absence proofs. Credit creation registers authority without principal funding; optional authorized owner fees may be pulled. Draw consumes prior states and emits successor Credit states plus one ordinary receiver Note; only that Note is returned by Note queries. Gross payer/grant usage differs from the net receiver amount after authorized fee. Update preserves grant namespace; revocation permanently disables the scoped grant ID and creates no Note, state or nullifier. An unconsumed state may be revoked: query both facts separately.
+Clients discover changes through [compact history](#compact-history) or the dedicated Note and Credit queries. They detect and decrypt locally, recompute commitments, verify paths, authenticate roots and check the appropriate derived nullifier. RPC never receives account detection keys. Status intentionally has no detectionEnabled/detectionBits; legacy detection fields in chain configuration are rejected. Missing results are not cryptographic absence proofs. Credit creation registers authority without principal funding; optional authorized owner fees may be pulled. Draw consumes prior states and emits successor Credit states plus one ordinary receiver Note; only that Note is returned by Note queries. Gross payer/grant usage differs from the net receiver amount after authorized fee. Update preserves grant namespace; revocation permanently disables the scoped grant ID and creates no Note, state or nullifier. An unconsumed state may be revoked: query both facts separately.
 
 Ciphertexts are opaque, bounded to 4096 bytes when present. Funds deliveries may be paired empty ciphertext/clue, while active Credit role deliveries remain mandatory. The service does not interpret wallet codecs. Aggregate delivery framing is a two-byte big-endian ciphertext length, ciphertext, then 68-byte clue; an omitted funds delivery is only a zero length prefix. Credit recovery uses the canonical transition block timestamp to derive UTC+0 Gregorian day/month usage; never local time or caller dates. Index format 5/snapshot format 4 carry explicit timestamps. Snapshot history inherits trusted publisher provenance: a checksum and continuous hashes do not authenticate arbitrary restored normalized records. Independent Chain RPC verification remains a client responsibility unless explicitly choosing trusted server confirmation.
 
@@ -254,15 +406,17 @@ curl -sS "$BASE/v1/chains/31337" -H 'Content-Type: application/json' \
   --data '{"jsonrpc":"2.0","id":4,"method":"invisi_readChainState","params":[{"kind":"header","block":"finalized"}]}'
 ```
 
-For a legacy Note lookup use `["<complete canonical commitment>",123]`; for confirmation use `["<complete canonical commitment>",{"finality":"finalized"}]`. For range queries obtain the indexed toBlock hash first and send `[{"fromBlock":100,"toBlock":110,"blockHash":"<complete hash of indexed block 110>"}]`. Substitute placeholders before sending. Follow settlement pages with `[{"limit":20,"cursor":"<exact nextCursor>"}]`, and Broadcaster pages with `[{"limit":20,"enabled":true,"after":"<exact next>","block":<exact returned block object>}]`.
+For a legacy Note lookup use `["<complete canonical commitment>",123]`; for confirmation use `["<complete canonical commitment>",{"finality":"finalized"}]`. For `invisi_getNoteUpdates` and `invisi_getCreditTransitions`, obtain the indexed `toBlock` hash first and send `[{"fromBlock":100,"toBlock":110,"blockHash":"<complete hash of indexed block 110>"}]`. Substitute placeholders before sending. Follow settlement pages with `[{"limit":20,"cursor":"<exact nextCursor>"}]`, and Broadcaster pages with `[{"limit":20,"enabled":true,"after":"<exact next>","block":<exact returned block object>}]`.
 
 Respect Retry-After and use bounded exponential backoff with jitter for temporary overload/unavailability. Fix invalid requests instead of retrying them unchanged. Reacquire anchors after reorg errors; pending/finality unavailable is never confirmation. Clients must compare receiving commitments with private materials and enforce local one-time redemption.
 
 ## Source and executable evidence
 
-Wire schemas and limits come from [server.go](internal/rpc/server.go), [public_api.go](internal/rpc/public_api.go), [typed.go](internal/rpc/typed.go), [model.go](internal/model/model.go), [note_confirmation.go](internal/rpc/note_confirmation.go), [chain_state.go](internal/rpc/chain_state.go), [settlement.go](internal/rpc/settlement.go), [registry.go](internal/rpc/registry.go), [broadcaster.go](internal/rpc/broadcaster.go), [transaction.go](internal/rpc/transaction.go) and [admission.go](internal/rpc/admission.go). Routing is in [lifecycle.go](internal/app/lifecycle.go) and [service.go](internal/app/service.go). Geth envelope and metadata behavior is pinned by go.mod.
+See the [compact request and cursor handler](internal/rpc/events.go), [event encoder](internal/protocol/compact.go), [page limits](internal/compact/compact.go), [pagination logic](internal/storage/compact_page.go) and [request and cursor tests](internal/rpc/events_test.go).
 
-Regression evidence: [public adapter, method-inventory and credential-leak tests](internal/rpc/public_api_test.go), [transport tests](internal/rpc/transport_test.go), [router transport tests](internal/app/transport_test.go), [admission tests](internal/rpc/admission_test.go), [server tests](internal/rpc/server_test.go), [typed tests](internal/rpc/typed_test.go), [transaction tests](internal/rpc/transaction_test.go), [confirmation tests and wire fixture](internal/rpc/note_confirmation_test.go), [gateway tests](internal/rpc/chain_state_test.go), [settlement tests](internal/rpc/settlement_test.go), [settlement paging tests](internal/rpc/settlement_paging_test.go), [Broadcaster discovery tests](internal/rpc/broadcaster_discovery_test.go), [receiving registry tests](internal/rpc/registry_test.go), and [finality tests](internal/finality/finality_test.go). Tests against PostgreSQL/live EVM require explicit environments; default local tests do not certify a production provider or real proving correctness.
+Other wire schemas and limits come from [server.go](internal/rpc/server.go), [public_api.go](internal/rpc/public_api.go), [typed.go](internal/rpc/typed.go), [model.go](internal/model/model.go), [note_confirmation.go](internal/rpc/note_confirmation.go), [chain_state.go](internal/rpc/chain_state.go), [settlement.go](internal/rpc/settlement.go), [registry.go](internal/rpc/registry.go), [broadcaster.go](internal/rpc/broadcaster.go), [transaction.go](internal/rpc/transaction.go) and [admission.go](internal/rpc/admission.go). Routing is in [lifecycle.go](internal/app/lifecycle.go) and [service.go](internal/app/service.go). Geth envelope and metadata behavior is pinned by go.mod.
+
+See the [public adapter, method inventory and credential handling tests](internal/rpc/public_api_test.go), [transport tests](internal/rpc/transport_test.go), [router transport tests](internal/app/transport_test.go), [admission tests](internal/rpc/admission_test.go), [server tests](internal/rpc/server_test.go), [typed tests](internal/rpc/typed_test.go), [transaction tests](internal/rpc/transaction_test.go), [confirmation tests and wire fixture](internal/rpc/note_confirmation_test.go), [gateway tests](internal/rpc/chain_state_test.go), [settlement tests](internal/rpc/settlement_test.go), [settlement paging tests](internal/rpc/settlement_paging_test.go), [Broadcaster discovery tests](internal/rpc/broadcaster_discovery_test.go), [receiving registry tests](internal/rpc/registry_test.go), and [finality tests](internal/finality/finality_test.go). PostgreSQL and live EVM tests require explicit environments. Default local tests do not certify a production provider or real proving correctness.
 
 ## Cross-service consistency audit (2026-11-15)
 
@@ -281,12 +435,3 @@ Shared dispatcher errors are `-32700`, `-32600`, `-32601` and `-32602`. Valid ma
 These differences are intentional resource, acknowledgement and privacy policies. In particular, Broadcaster must never execute paid work from an unacknowledged notification, and Provenance does not relax proof admission to match a general-purpose read transport. CORS, business parameters, pagination, statuses, finality and trust policies are described separately above. Facilitator uses independent HTTP/x402 resource APIs and is outside this JSON-RPC profile.
 
 Verification included 39 fixture-backed wire observations (13 matching request cases per handler), real initialized empty-service discovery/routing/SIGTERM checks (11 per executable), and each repository's full race tests, vet and native build. The transport probes use controlled backend fixtures and do not certify real payment submission, proof validity or provider screening. RPC public-error tests additionally confirm backend URL credentials/diagnostic data are not returned.
-
-For `createCredit` with an initial payment, settlement operations expose the owner gross debit in `funding`, the service fee in `feeAmount`/`feeRecipient`, the net merchant amount in `noteOutputs[0].amount`, and the postdebit Credit state in `creditOutputs`. Credit nullifiers indicate consumed state; they do not identify a consumed grant.
-
-
-Credit grant identity is `(chainId, Core, owner, token, grantId)`, with `grantId` in `1..340282366920938463463374607431768211455`. Wire IDs are decimal strings without leading zeros or signs. Status `0` means unknown, `1` active, `2` permanently disabled. Revoking an unknown ID is valid (`0→2`); creation requires `0`, and status `2` cannot be reused. Core also permits a fee-free pre-revocation with the canonical zero token address. The indexer records that event and advances its checkpoint; `invisi_getCreditStatus` can query its permanent status `2`. This exception does not permit zero-token creation or payments, paid zero-token revocation, a zero owner, or malformed token encodings. Historical reads reconstruct the last transition at the exact canonical block; rollback removes transitions with their orphaned blocks.
-
-The retired allocation/bitmap RPC methods are removed. Index format 5 and snapshot format 4 require the current uint128 Core events and ABI. Existing format 3 databases and snapshots are refused explicitly. Reset/recreate the development database and rebuild from the newly deployed current Core's configured start block. No migration guesses grant IDs from shard/slot values, and no compatibility reader is provided. Raw retired shard/slot Credit event topics and normalized legacy grant events fail explicitly.
-
-For `invisi_readChainState` with `kind: "transaction"`, a non-null transaction includes `transactionFrom`, recovered from its signature. Protected transactions must match the configured chain ID; invalid signatures fail. Unprotected legacy signatures are recovered without inventing a chain ID in the signed payload. This identifies the transaction submitter, not the funding owner or an inner-call sender. Receipt canonicality remains a separate bound read.
