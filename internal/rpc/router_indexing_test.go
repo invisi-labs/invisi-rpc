@@ -262,9 +262,11 @@ func TestRouterCoreEmitterIndexingAndHistoricalRestart(t *testing.T) {
 			if err != nil || newBlock == nil || newBlock.Number != 11 {
 				t.Fatalf("missing routed block: %+v %v", newBlock, err)
 			}
-			ahead := EventsRequest{FromBlock: 10, ToBlock: 11, BlockHash: newBlock.Hash, Direction: "backward"}
-			if _, err := api.GetEvents(ctx, ahead); !errors.Is(err, compact.ErrNotReady) {
-				t.Fatalf("unfinalized indexed block authorized coverage: %v", err)
+			pinned := EventsRequest{FromBlock: 10, ToBlock: 11, BlockHash: newBlock.Hash, Direction: "backward"}
+			indexed, err := api.GetEvents(ctx, pinned)
+			if err != nil || indexed.Covered == nil || *indexed.Covered != (compact.Covered{From: 10, Through: 11, EndHash: newBlock.Hash}) ||
+				len(indexed.Blocks) != 2 || !bytes.Contains(indexed.Blocks[0], []byte(routed.tx.Hash().Hex())) {
+				t.Fatalf("missing indexed route after restart: %+v %v", indexed, err)
 			}
 			compactPage, err := api.GetEvents(ctx, EventsRequest{FromBlock: 10, ToBlock: 10, BlockHash: oldBlock.Hash, Direction: "backward"})
 			if err != nil || len(compactPage.Blocks) != 1 || compactPage.Covered == nil || compactPage.Covered.EndHash != oldBlock.Hash {
@@ -299,6 +301,9 @@ func TestRouterCoreEmitterIndexingAndHistoricalRestart(t *testing.T) {
 			}
 			if err := db.Rollback(ctx, 10); err != nil {
 				t.Fatal(err)
+			}
+			if _, err := api.GetEvents(ctx, pinned); !errors.Is(err, compact.ErrNotReady) {
+				t.Fatalf("expected unavailable pinned endpoint after rollback, got %v", err)
 			}
 			api.Transactions = routed
 			notes, err := api.GetTransactionNoteUpdates(ctx, routed.tx.Hash())

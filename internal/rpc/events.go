@@ -103,7 +103,7 @@ func eventsPublicError(err error) error {
 	}
 }
 
-// GetEvents returns a sparse page for one fixed, finalized interval. The
+// GetEvents returns a sparse page for one fixed, indexed interval. The
 // storage transaction also validates the requested end hash and covered end.
 func (a *API) GetEvents(ctx context.Context, r EventsRequest) (*EventsPage, error) {
 	if r.FromBlock < a.Deployment.IndexFromBlock() || r.ToBlock < r.FromBlock ||

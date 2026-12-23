@@ -55,7 +55,7 @@ Use positional arrays: `{"jsonrpc":"2.0","id":1,"method":"invisi_getVersion","pa
 | `-32002` | Geth request timeout |
 | `-32003` | Geth batch response byte budget exceeded |
 | `-32603` | Geth internal/panic/marshal error |
-| `-32101` | Indexer unavailable, no accepted finalized anchor, or an explicit or cursor-pinned endpoint above the verified bound. Preserve progress and retry after backoff. |
+| `-32101` | Indexer unavailable, no accepted finalized anchor, or an explicit or cursor-pinned endpoint above the indexed head. Preserve progress and retry after backoff. |
 | `-32102` | End hash mismatch or unusable cursor. Recheck the chain and resume from the last complete interval. |
 | `-32103` | A single transaction at the next height exceeds the compact page limits. Leave a gap until the full height has been independently recovered. |
 | `-32104` | Inconsistent compact index or finality. Stop accepting coverage and investigate. |
@@ -134,8 +134,8 @@ Pin the deployment with `invisi_getDeployment` or `invisi_getStatus`. Pass one o
 
 Both heights must be JSON integers between 0 and 9,007,199,254,740,991. The requested range can span up to 1,000,000 heights, counting both endpoints. The server checks this limit before shortening the range.
 
-- **Automatic endpoint.** Omit `blockHash`. The first page selects the lower of `toBlock` and the locally accepted finalized height. A backward scan starts at that effective endpoint.
-- **Exact endpoint.** Supply `blockHash`. The index must have verified the requested end. An unavailable endpoint returns `-32101` and a hash mismatch returns `-32102`. The server never shortens an explicit range.
+- **Automatic endpoint.** Omit `blockHash`. The first page selects the lower of `toBlock` and the local `indexedHead.number` in its database snapshot. A backward scan starts at that effective endpoint.
+- **Exact endpoint.** Supply `blockHash`. The requested end must be indexed with that hash. An unavailable endpoint returns `-32101` and a hash mismatch returns `-32102`. The server never shortens an explicit range.
 
 ### Coverage and continuation
 
@@ -145,16 +145,18 @@ Each result includes `compactVersion` (currently `1`), `chainId` (decimal string
 | --- | --- | --- |
 | `covered` is an object | The page completes every height from `from` through `through`, inclusive. `endHash` identifies `through` in both directions. | After processing and verification, record the interval, including empty heights. |
 | `covered: null` with a cursor | The page returns part of a height. | Buffer the fragments and continue. Leave coverage unchanged. |
-| `covered: null`, `blocks: []` and `nextCursor: null` | The healthy index has an accepted anchor below `fromBlock`. | Keep the entire request pending and retry later. |
+| `covered: null`, `blocks: []` and `nextCursor: null` | The healthy index has an indexed head below `fromBlock`. | Keep the entire request pending and retry later. |
 | Error or timeout | The request established no new coverage. | Preserve previous progress and follow the [error guidance](#json-rpc-envelope-types-and-errors). |
 
 If `nextCursor` is a string, repeat the **original** bounds and direction and pass that string as `cursor`. Keep `blockHash` unchanged if supplied, or continue to omit it. The cursor fixes the effective end height and hash for the whole scan. A lagging replica cannot shorten the range again. A change to the request, deployment, cursor key or format invalidates the cursor.
 
-`nextCursor: null` ends this scan. Subtract the union of processed intervals from the original request and start a new scan without a cursor for any gaps. This also handles heights that finalized after the first page.
+`nextCursor: null` ends this scan. Subtract the union of processed intervals from the original request and start a new scan without a cursor for any gaps. This also handles heights indexed after the first page.
+
+**Coverage can include unfinalized blocks.** Before extending a saved interval, recheck its end hash against the canonical chain. If the hash changed, discard the affected provisional data and rescan from the last verified finalized checkpoint. A timeout or a lagging replica alone does not establish a fork.
 
 ### Empty interval
 
-Suppose the locally verified height is 110000 and no protocol events occurred from 100001 through 110000.
+Suppose the indexed head is 110000 and no protocol events occurred from 100001 through 110000.
 
 ```json
 {"jsonrpc":"2.0","id":7,"method":"invisi_getEvents","params":[{"fromBlock":100001,"toBlock":120000,"direction":"forward"}]}
@@ -255,7 +257,7 @@ Each entry in `blocks` represents one fragment of a height with indexed changes 
 
 ### Backward pagination
 
-In the [pagination test](internal/rpc/compact_auto_db_test.go), the first request spans heights 10–19. The index has reached 17 and verified finality through 16. The endpoint stays at 16 even when the verified height advances to 19 between pages.
+In the [pagination test](internal/rpc/compact_auto_db_test.go), the first request spans heights 10–19. The index has reached 17 with finality through 15. The cursor keeps the endpoint at 17 when the index advances to 19 between pages.
 
 ```json
 {"jsonrpc":"2.0","id":10,"method":"invisi_getEvents","params":[{"fromBlock":10,"toBlock":19,"direction":"backward"}]}
@@ -269,9 +271,9 @@ On the second request, replace `<nextCursor>` with the first page's token. Keep 
 
 | Request | `covered.from` | `covered.through` | Heights in `blocks` | `nextCursor` |
 | --- | ---: | ---: | --- | --- |
-| First page | 13 | 16 | 15 | Token |
+| First page | 13 | 17 | 17, 15 | Token |
 | Continuation | 10 | 12 | 12 | `null` |
-| New backward scan of 17–19 without a cursor | 17 | 19 | 19, 17 | `null` |
+| New backward scan of 18–19 without a cursor | 18 | 19 | 19 | `null` |
 
 ### Ordering and limits
 

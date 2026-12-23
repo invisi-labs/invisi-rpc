@@ -96,7 +96,7 @@ func TestCompactReadsUseIndexerFinality(t *testing.T) {
 		if ready {
 			covered := compact.Covered{From: query.FromBlock, Through: query.ToBlock, EndHash: query.BlockHash}
 			if err != nil || page.Covered == nil || *page.Covered != covered || page.Blocks == nil || len(page.Blocks) != 0 || page.NextCursor != nil {
-				t.Fatalf("expected empty finalized page at %d, got %+v: %v", query.ToBlock, page, err)
+				t.Fatalf("expected empty indexed page at %d, got %+v: %v", query.ToBlock, page, err)
 			}
 		} else {
 			var rpcErr gethrpc.Error
@@ -108,8 +108,7 @@ func TestCompactReadsUseIndexerFinality(t *testing.T) {
 			t.Errorf("invisi_getEvents made %d upstream calls", n)
 		}
 	}
-	// The live node can be ahead of the local verified anchor. Check both
-	// a partial range and a range wholly beyond that anchor over real HTTP.
+	// Check a partial range and a range beyond the index over real HTTP.
 	checkAuto := func(from uint64, end *model.Block) {
 		t.Helper()
 		before := upstreamCalls.Load()
@@ -185,24 +184,31 @@ func TestCompactReadsUseIndexerFinality(t *testing.T) {
 	checkEvents(query, true)
 	checkStatus(11, anchor)
 
-	// Live finality is visible immediately, but only the indexer can advance
-	// the durable bound used for event pages, even on an otherwise idle chain.
+	// The tip is readable before finalization. Neither querying the tip nor
+	// observing a new native head may advance the durable finalized anchor.
 	tip, err := runtime.store.Checkpoint(ctx)
 	if err != nil || tip == nil || tip.Number != 11 {
 		t.Fatalf("missing tip: %+v %v", tip, err)
 	}
+	next := apirpc.EventsRequest{FromBlock: 10, ToBlock: 11, BlockHash: tip.Hash, Direction: "forward"}
+	checkEvents(next, true)
+	checkEvents(query, true)
+	checkAuto(10, tip)
+	checkAuto(11, tip)
+	checkAuto(12, nil)
 	f.finalizeTip.Store(true)
 	checkStatus(11, tip)
-	next := apirpc.EventsRequest{FromBlock: 10, ToBlock: 11, BlockHash: tip.Hash, Direction: "forward"}
-	checkEvents(next, false)
-	checkEvents(query, true)
-	checkAuto(10, anchor)
-	checkAuto(11, nil)
+	if saved, err := runtime.store.FinalizedAnchor(ctx); err != nil || saved == nil || *saved != *anchor {
+		t.Fatalf("query changed the finalized anchor: %+v, %v", saved, err)
+	}
 	if progress, err := runtime.indexer.Step(ctx); err != nil || progress {
 		t.Fatalf("expected successful idle poll: %v, %v", progress, err)
 	}
 	checkEvents(next, true)
 	checkAuto(11, tip)
+	if saved, err := runtime.store.FinalizedAnchor(ctx); err != nil || saved == nil || *saved != *tip {
+		t.Fatalf("idle poll did not accept the finalized tip: %+v, %v", saved, err)
+	}
 }
 
 func TestRejectedReplacementCannotFenceActiveIndex(t *testing.T) {

@@ -169,7 +169,7 @@ Query [`invisi_getEvents`](api.md#compact-history) for one known finalized heigh
 
 - `-32101` means history is unavailable for the request. Check worker logs, upstream finality support and catch-up progress.
 - `-32102` indicates a hash mismatch at the pinned endpoint or an invalid cursor. For `-32104`, investigate the index and the persistent finalized-history conflict flag before resuming.
-- Without `blockHash`, the service can shorten the range to its accepted anchor. Only `covered` establishes progress. Empty `blocks` with valid coverage means the interval had no changes. `covered: null` leaves the interval pending.
+- Without `blockHash`, the service can shorten the range to its indexed head. A successful read can include unfinalized blocks. Only `covered` establishes progress. Empty `blocks` with valid coverage means the interval had no changes. `covered: null` leaves the interval pending.
 
 ## Database selection and chain isolation
 

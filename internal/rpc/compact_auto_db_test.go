@@ -16,9 +16,9 @@ import (
 	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 )
 
-// The first requests extend beyond both the checkpoint (17) and the accepted
-// anchor (16). The two cursors must keep serving [10,16] when both advance,
-// leaving exactly [17,19] for the next round, including the events at its ends.
+// Both cursors pin the first indexed head (17) above the finalized anchor (15).
+// Advancing both heads leaves [18,19] for a fresh scan. A reorg that removes
+// block 17 must invalidate both cursors even though their next heights remain.
 func TestCompactAutoRangeAcrossHeadAdvance(t *testing.T) {
 	for _, driver := range []string{"sqlite", "postgres"} {
 		t.Run(driver, func(t *testing.T) {
@@ -128,14 +128,35 @@ func TestCompactAutoRangeAcrossHeadAdvance(t *testing.T) {
 				return page.NextCursor
 			}
 
-			advance(10, 17, 16)
+			advance(10, 17, 15)
 			forward := read("forward", 10, nil, 10, 14, true, 12)
-			backward := read("backward", 10, nil, 13, 16, true, 15)
-			advance(18, 19, 19)
-			read("forward", 10, forward, 15, 16, false, 15)
+			backward := read("backward", 10, nil, 13, 17, true, 17, 15)
+			advance(18, 19, 16)
+			read("forward", 10, forward, 15, 17, false, 15, 17)
 			read("backward", 10, backward, 10, 12, false, 12)
-			read("forward", 17, nil, 17, 19, false, 17, 19)
-			read("backward", 17, nil, 17, 19, false, 19, 17)
+			read("forward", 18, nil, 18, 19, false, 19)
+			read("backward", 18, nil, 18, 19, false, 19)
+
+			rejectCursors := func(code int) {
+				t.Helper()
+				for dir, cursor := range map[string]*string{"forward": forward, "backward": backward} {
+					req := EventsRequest{FromBlock: 10, ToBlock: 19, Direction: dir, Cursor: *cursor}
+					reply := call(t, handler, "invisi_getEvents", []any{req}, "")
+					if reply.Error == nil || reply.Error.Code != code || reply.Result != nil {
+						t.Fatalf("%s stale cursor: want %d without a page, got %+v", dir, code, reply.Error)
+					}
+				}
+			}
+			if err := db.Rollback(ctx, 16); err != nil {
+				t.Fatal(err)
+			}
+			rejectCursors(-32101) // The pinned height is above the indexed head.
+			blocks[17].Hash = common.Hash{0xff}
+			if err := db.Apply(ctx, model.Batch{Block: blocks[17]}); err != nil {
+				t.Fatal(err)
+			}
+			rejectCursors(-32102) // The height is indexed again with a different hash.
+			read("forward", 17, nil, 17, 17, false)
 		})
 	}
 }

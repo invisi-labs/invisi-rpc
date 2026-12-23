@@ -47,8 +47,9 @@ func seedCompactRange(t *testing.T, driver string) (compactReadBackend, map[uint
 		}
 		blocks[n] = block
 	}
+	// Exercise pinned pages and fragments above the finalized prefix.
 	tip := blocks[19]
-	if err := s.SaveFinalizedAnchorAt(ctx, tip, &tip); err != nil {
+	if err := s.SaveFinalizedAnchorAt(ctx, blocks[11], &tip); err != nil {
 		t.Fatal(err)
 	}
 	return s, blocks
@@ -73,16 +74,20 @@ func TestCompactPageRequiresAcceptedAnchor(t *testing.T) {
 				}
 			}
 			reject(compact.ErrNotReady) // No accepted anchor yet.
-			if err := s.SaveFinalizedAnchorAt(ctx, blocks[1].Block, &tip); err != nil {
+			if err := s.SaveFinalizedAnchorAt(ctx, blocks[0].Block, &tip); err != nil {
 				t.Fatal(err)
 			}
-			reject(compact.ErrNotReady) // Indexed ahead of the accepted anchor.
-			if err := s.SaveFinalizedAnchorAt(ctx, tip, &tip); err != nil {
+			if page, err := s.CompactPage(ctx, q); err != nil || page.Covered == nil ||
+				*page.Covered != (compact.Covered{From: 10, Through: tip.Number, EndHash: tip.Hash}) || len(page.Blocks) != 0 {
+				t.Fatal("missing indexed empty range", page, err)
+			}
+			// A valid indexed endpoint cannot excuse a finalized hash on another branch.
+			bad := blocks[1].Block
+			bad.Hash = common.Hash{1}
+			if err := s.SaveFinalizedAnchor(ctx, bad); err != nil {
 				t.Fatal(err)
 			}
-			if page, err := s.CompactPage(ctx, q); err != nil || page.Covered == nil || page.Covered.Through != tip.Number || len(page.Blocks) != 0 {
-				t.Fatal("missing finalized empty range", page, err)
-			}
+			reject(compact.ErrConflict)
 			// Simulate an invalid stored anchor ahead of the checkpoint.
 			if err := s.SaveFinalizedAnchor(ctx, model.Block{Number: tip.Number + 1, Hash: common.Hash{1}}); err != nil {
 				t.Fatal(err)
@@ -178,8 +183,8 @@ func TestCompactFragmentCoverage(t *testing.T) {
 		q := compact.Query{FromBlock: 10, ToBlock: 16, Direction: dir, BlockHash: blocks[16].Hash}
 		for i := 0; i < 3; i++ {
 			p, err := s.CompactPage(ctx, q)
-			if err != nil || len(p.Blocks) != 1 {
-				t.Fatalf("%s %d: blocks %d, %v", dir, i, len(p.Blocks), err)
+			if err != nil || len(p.Blocks) != 1 || p.Anchor != (compact.Anchor{Height: q.ToBlock, Hash: q.BlockHash}) {
+				t.Fatalf("%s %d: blocks %d, anchor %+v, %v", dir, i, len(p.Blocks), p.Anchor, err)
 			}
 			var b struct{ Part int }
 			if err = json.Unmarshal(p.Blocks[0], &b); err != nil || b.Part != i {
@@ -238,7 +243,7 @@ func TestCompactPageRechecksSnapshot(t *testing.T) {
 				read := func(ctx context.Context, inspect func(compactSnapshot) error) error {
 					snapshots++
 					// A normal advance before or between the snapshots must
-					// never invalidate an already finalized request.
+					// never invalidate an unchanged indexed endpoint.
 					if (mode == "advance-before" && snapshots == 1) || (mode != "advance-before" && snapshots == 2) {
 						if mode == "migration" {
 							if err := s.withCompactWriter(ctx, func(w compactWriter) error {

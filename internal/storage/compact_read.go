@@ -94,8 +94,8 @@ func (s *SQLiteStore) CompactPage(ctx context.Context, q compact.Query) (compact
 	return readCompactPage(ctx, s.readCompact, s.deployment.IndexFromBlock(), q)
 }
 
-// Only the persisted, unfenced anchor on this indexed branch permits coverage.
-// Read it in the same snapshot as the page, then recheck in a fresh snapshot.
+// The persisted finalized anchor guards the branch. The indexed tip bounds
+// coverage, including its reversible tail. Recheck both in a fresh snapshot.
 func (s compactSnapshot) resolveAnchor(q compact.Query) (compact.Anchor, error) {
 	var version, conflict int
 	var raw []byte
@@ -134,13 +134,14 @@ func (s compactSnapshot) resolveAnchor(q compact.Query) (compact.Anchor, error) 
 		return compact.Anchor{}, compact.ErrConflict
 	}
 	// Only an unpinned first page may shorten the requested interval. An
-	// explicit hash or a cursor always requires the exact endpoint.
+	// explicit hash or a cursor always requires the exact indexed endpoint.
+	indexedHead := uint64(tip.Int64)
 	end := q.ToBlock
-	if end > anchor.Number {
+	if end > indexedHead {
 		if q.BlockHash != (common.Hash{}) {
 			return compact.Anchor{}, compact.ErrNotReady
 		}
-		end = anchor.Number
+		end = indexedHead
 	}
 	if end != anchor.Number {
 		h, err = s.hash(end)
