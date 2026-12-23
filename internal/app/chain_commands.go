@@ -149,7 +149,7 @@ func addChain(ctx context.Context, c *cli.Command, output io.Writer) error {
 		if e != nil {
 			return fmt.Errorf("inspect snapshot for chain %s: %w", id, e)
 		}
-		if h.Deployment != dep {
+		if !h.MatchesDeployment(dep) {
 			return fmt.Errorf("snapshot deployment for chain %s differs from deployment catalog", id)
 		}
 		digest, err = snapshotDigest(ctx, source, digest)

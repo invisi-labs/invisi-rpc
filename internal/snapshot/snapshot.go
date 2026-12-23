@@ -56,6 +56,12 @@ type Manifest struct {
 func header(dep model.Deployment) Header {
 	return Header{Version: FormatVersion, SourceProfile: SourceProfile, ABIHash: ABIHash, Deployment: dep}
 }
+
+// MatchesDeployment compares all event sources, including optional registries, by value.
+func (h Header) MatchesDeployment(dep model.Deployment) bool {
+	return reflect.DeepEqual(h.Deployment, dep)
+}
+
 func checkHeader(h Header, dep *model.Deployment) error {
 	if h.Version != FormatVersion || h.SourceProfile != SourceProfile || h.ABIHash != ABIHash {
 		return errors.New("unsupported snapshot version or source profile")
@@ -63,8 +69,7 @@ func checkHeader(h Header, dep *model.Deployment) error {
 	if h.Checkpoint != nil {
 		return errors.New("checkpoint belongs in snapshot footer")
 	}
-	// All configured event sources bind indexed history and derived registry state.
-	if dep != nil && (h.Deployment.ChainID != dep.ChainID || h.Deployment.Protocol != dep.Protocol || h.Deployment.FromBlock != dep.FromBlock || h.Deployment.RuntimeCodeHash != dep.RuntimeCodeHash || !reflect.DeepEqual(h.Deployment.Registry, dep.Registry) || !reflect.DeepEqual(h.Deployment.BroadcasterRegistry, dep.BroadcasterRegistry)) {
+	if dep != nil && !h.MatchesDeployment(*dep) {
 		return errors.New("snapshot deployment differs from configured chain, protocol, runtime code hash, or start block")
 	}
 	return nil
