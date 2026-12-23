@@ -67,7 +67,7 @@ func commandSnapshot(t *testing.T, dep model.Deployment) string {
 		t.Fatal(err)
 	}
 	defer source.Close()
-	first := model.Batch{Block: model.Block{Number: dep.FromBlock, Hash: common.HexToHash("0x10")}, CreatedTrees: []uint64{1}, Insertions: []model.Insertion{{TreeID: 1, Commitments: []common.Hash{common.HexToHash("0x1")}}}}
+	first := treeFixture(dep.Protocol, model.Block{Number: dep.FromBlock, Hash: common.HexToHash("0x10")})
 	if err = source.Apply(context.Background(), first); err != nil {
 		t.Fatal(err)
 	}

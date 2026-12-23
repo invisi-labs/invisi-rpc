@@ -3,7 +3,9 @@ package rpc
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"path/filepath"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/invisi-labs/invisi-rpc/internal/compact"
 	"github.com/invisi-labs/invisi-rpc/internal/indexer"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
 	"github.com/invisi-labs/invisi-rpc/internal/protocol"
@@ -158,7 +161,7 @@ func assertRouterCoreProjection(t *testing.T, api *API, chain *routerIndexChain,
 	if !bytes.Equal(storedLogs, expectedLogs) {
 		t.Fatalf("Core logs changed: got %s want %s", storedLogs, expectedLogs)
 	}
-	events, err := api.GetEvents(ctx, Range{FromBlock: batch.Block.Number, ToBlock: batch.Block.Number, BlockHash: batch.Block.Hash})
+	events, err := api.loadAnchoredEvents(ctx, Range{FromBlock: batch.Block.Number, ToBlock: batch.Block.Number, BlockHash: batch.Block.Hash})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +254,28 @@ func TestRouterCoreEmitterIndexingAndHistoricalRestart(t *testing.T) {
 			api, err := New(db, dep, "1")
 			if err != nil {
 				t.Fatal(err)
+			}
+			// After a restart both local blocks are indexed, but only the old
+			// one has an accepted anchor. No transaction or receipt reader
+			// is connected when discovering the historical outputs.
+			newBlock, err := db.Checkpoint(ctx)
+			if err != nil || newBlock == nil || newBlock.Number != 11 {
+				t.Fatalf("missing routed block: %+v %v", newBlock, err)
+			}
+			ahead := EventsRequest{FromBlock: 10, ToBlock: 11, BlockHash: newBlock.Hash, Direction: "backward"}
+			if _, err := api.GetEvents(ctx, ahead); !errors.Is(err, compact.ErrNotReady) {
+				t.Fatalf("unfinalized indexed block authorized coverage: %v", err)
+			}
+			compactPage, err := api.GetEvents(ctx, EventsRequest{FromBlock: 10, ToBlock: 10, BlockHash: oldBlock.Hash, Direction: "backward"})
+			if err != nil || len(compactPage.Blocks) != 1 || compactPage.Covered == nil || compactPage.Covered.EndHash != oldBlock.Hash {
+				t.Fatalf("compact history after restart: %+v %v", compactPage, err)
+			}
+			body := compactPage.Blocks[0]
+			for _, field := range []string{`"name":"TreeCreated"`, `"name":"NoteOutputs"`, historical.tx.Hash().Hex(),
+				hex.EncodeToString(oldRequest.Deliveries[0].Ciphertext), hex.EncodeToString(oldRequest.Deliveries[0].Clue)} {
+				if field == "" || !bytes.Contains(body, []byte(field)) {
+					t.Fatalf("historical discovery lost output data: %q", field)
+				}
 			}
 			api.Transactions = routed
 			assertRouterCoreProjection(t, api, routed, newRequest)

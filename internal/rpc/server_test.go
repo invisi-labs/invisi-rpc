@@ -134,7 +134,7 @@ func TestHTTPStatusAndUnknownMethod(t *testing.T) {
 		t.Fatalf("unknown method result %+v", r)
 	}
 }
-func TestHTTPStrictRangeAnchors(t *testing.T) {
+func TestHTTPCreditRangeAnchors(t *testing.T) {
 	_, good := anchor()
 	cases := []struct {
 		name string
@@ -143,7 +143,7 @@ func TestHTTPStrictRangeAnchors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := anchor()
-			r := call(t, testServer(t, f), "invisi_getEvents", []any{tc.r}, "")
+			r := call(t, testServer(t, f), "invisi_getCreditTransitions", []any{tc.r}, "")
 			if r.Error == nil {
 				t.Fatalf("accepted invalid range: %s", r.Result)
 			}
@@ -154,13 +154,13 @@ func TestHTTPStrictRangeAnchors(t *testing.T) {
 	}
 	f, _ := anchor()
 	f.events = []model.Event{{Name: "Shield"}}
-	r := call(t, testServer(t, f), "invisi_getEvents", []any{good}, "")
+	r := call(t, testServer(t, f), "invisi_getCreditTransitions", []any{good}, "")
 	if r.Error != nil || f.blockReads != 2 {
 		t.Fatalf("valid range failed: %+v", r)
 	}
 	f, _ = anchor()
 	f.reorgAfter = 1
-	r = call(t, testServer(t, f), "invisi_getEvents", []any{good}, "")
+	r = call(t, testServer(t, f), "invisi_getCreditTransitions", []any{good}, "")
 	if r.Error == nil || r.Error.Code != -32000 || r.Error.Message != "Request rejected" || f.blockReads != 2 {
 		t.Fatalf("did not reject reorg during query: %+v", r)
 	}
@@ -252,7 +252,7 @@ func (f *fakeBackend) Broadcasters(context.Context, model.BroadcasterQuery) (*mo
 }
 
 func TestHTTPRangeBoundaryAndAnchorReads(t *testing.T) {
-	for _, method := range []string{"invisi_getEvents", "invisi_getCreditTransitions", "invisi_getNoteUpdates"} {
+	for _, method := range []string{"invisi_getCreditTransitions", "invisi_getNoteUpdates"} {
 		t.Run(method, func(t *testing.T) {
 			for _, tc := range []struct {
 				name                string
@@ -295,25 +295,24 @@ func TestHTTPRangeBoundaryAndAnchorReads(t *testing.T) {
 }
 
 func TestHTTPRangeEventCapsBeforeTransitionFilter(t *testing.T) {
-	for _, method := range []string{"invisi_getEvents", "invisi_getCreditTransitions"} {
-		for _, kind := range []string{"count", "bytes"} {
-			t.Run(method+"/"+kind, func(t *testing.T) {
-				f, rng := anchor()
-				if kind == "count" {
-					f.events = make([]model.Event, 10000)
-				} else {
-					// Even non-credit events retain their original response-size cap.
-					f.events = []model.Event{{Name: "Shield", Data: json.RawMessage(`"` + strings.Repeat("x", maxRangeResponseBytes) + `"`)}}
-				}
-				r := call(t, testServer(t, f), method, []any{rng}, "")
-				if r.Error == nil || r.Error.Code != -32000 || r.Error.Message != "Request rejected" || f.eventReads != 1 {
-					t.Fatalf("accepted oversized event data: %+v", r)
-				}
-				if _, err := (&API{Store: f}).GetEvents(context.Background(), rng); err == nil || !strings.Contains(err.Error(), "smaller ranges") {
-					t.Fatalf("internal range error changed: %v", err)
-				}
-			})
-		}
+	const method = "invisi_getCreditTransitions"
+	for _, kind := range []string{"count", "bytes"} {
+		t.Run(method+"/"+kind, func(t *testing.T) {
+			f, rng := anchor()
+			if kind == "count" {
+				f.events = make([]model.Event, 10000)
+			} else {
+				// Even non-credit events retain their original response-size cap.
+				f.events = []model.Event{{Name: "Shield", Data: json.RawMessage(`"` + strings.Repeat("x", maxRangeResponseBytes) + `"`)}}
+			}
+			r := call(t, testServer(t, f), method, []any{rng}, "")
+			if r.Error == nil || r.Error.Code != -32000 || r.Error.Message != "Request rejected" || f.eventReads != 1 {
+				t.Fatalf("accepted oversized event data: %+v", r)
+			}
+			if _, err := (&API{Store: f}).GetCreditTransitions(context.Background(), rng); err == nil || !strings.Contains(err.Error(), "smaller ranges") {
+				t.Fatalf("internal range error changed: %v", err)
+			}
+		})
 	}
 }
 

@@ -14,12 +14,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/invisi-labs/invisi-rpc/internal/cryptography"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
+	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 )
 
 func TestSQLiteAtomicHistoryRollback(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "index.sqlite")
 	ctx := context.Background()
-	dep := model.Deployment{ChainID: fmt.Sprintf("storage-test-%d", time.Now().UnixNano()), FromBlock: 10}
+	dep := model.Deployment{ChainID: fmt.Sprintf("storage-test-%d", time.Now().UnixNano()), Protocol: testProtocolAddress, FromBlock: 10}
 	s, err := OpenSQLite(ctx, path, dep)
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +28,7 @@ func TestSQLiteAtomicHistoryRollback(t *testing.T) {
 	defer s.Close()
 	apply := func(b model.Batch) {
 		t.Helper()
-		if err := s.Apply(ctx, b); err != nil {
+		if err := s.Apply(ctx, testutil.WithSourceLogs(b, dep.Protocol)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -100,7 +101,7 @@ func TestSQLiteAtomicHistoryRollback(t *testing.T) {
 		t.Fatalf("rollback roots: %v %v", roots, err)
 	}
 	s.ValidateRoot = func(context.Context, model.Root) error { return errors.New("chain root mismatch") }
-	if err = s.Apply(ctx, b11); err == nil {
+	if err = s.Apply(ctx, testutil.WithSourceLogs(b11, dep.Protocol)); err == nil {
 		t.Fatal("root validation should reject transaction")
 	}
 	head, err := s.Checkpoint(ctx)
@@ -111,7 +112,7 @@ func TestSQLiteAtomicHistoryRollback(t *testing.T) {
 	apply(b11)
 	bad := b12
 	bad.Block.ParentHash = common.Hash{}
-	if err = s.Apply(ctx, bad); err == nil {
+	if err = s.Apply(ctx, testutil.WithSourceLogs(bad, dep.Protocol)); err == nil {
 		t.Fatal("bad parent accepted")
 	}
 	other, err := OpenSQLite(ctx, path, model.Deployment{ChainID: dep.ChainID, Protocol: common.HexToAddress("0x1"), FromBlock: 10})
@@ -127,7 +128,7 @@ func TestSQLiteAtomicHistoryRollback(t *testing.T) {
 func sqliteFixture(t *testing.T) (*SQLiteStore, model.Deployment, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "index.sqlite")
-	dep := model.Deployment{ChainID: "31337", FromBlock: 10}
+	dep := model.Deployment{ChainID: "31337", Protocol: common.HexToAddress("0x1"), FromBlock: 10}
 	s, e := OpenSQLite(context.Background(), path, dep)
 	if e != nil {
 		t.Fatal(e)
@@ -150,6 +151,7 @@ func TestSQLiteImportAtomicAndSnapshotIsolation(t *testing.T) {
 	ctx := context.Background()
 	s, dep, path := sqliteFixture(t)
 	first := model.Batch{Block: model.Block{Number: 10, Hash: common.HexToHash("0x10")}, CreatedTrees: []uint64{1}}
+	first = testutil.WithSourceLogs(first, dep.Protocol)
 	second := model.Batch{Block: model.Block{Number: 11, Hash: common.HexToHash("0x11"), ParentHash: first.Block.Hash}, Insertions: []model.Insertion{{TreeID: 1, Commitments: []common.Hash{common.HexToHash("0x01")}}}}
 	bad := second
 	bad.Block.ParentHash = common.Hash{}
@@ -179,7 +181,10 @@ func TestSQLiteImportAtomicAndSnapshotIsolation(t *testing.T) {
 	}
 	defer other.Close()
 	var exported []model.Batch
-	cp, e := s.Export(ctx, func(b model.Batch) error { exported = append(exported, b); return other.Apply(ctx, second) })
+	cp, e := s.Export(ctx, func(b model.Batch) error {
+		exported = append(exported, b)
+		return other.Apply(ctx, testutil.WithSourceLogs(second, dep.Protocol))
+	})
 	if e != nil || cp.Number != 10 || len(exported) != 1 {
 		t.Fatalf("snapshot drift: %+v %v %d", cp, e, len(exported))
 	}
@@ -220,13 +225,13 @@ func TestSQLiteOptionsAndCancelledImport(t *testing.T) {
 func TestSQLiteCreditBlockContextRestartReorgAndFormatValidation(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "credit.sqlite")
-	dep := model.Deployment{ChainID: "97", FromBlock: 1}
+	dep := model.Deployment{ChainID: "97", Protocol: testProtocolAddress, FromBlock: 1}
 	s, err := OpenSQLite(ctx, path, dep)
 	if err != nil {
 		t.Fatal(err)
 	}
 	original := model.Batch{Block: model.Block{Number: 1, Hash: common.HexToHash("1"), Timestamp: 2678400}, Events: []model.Event{{Name: "CreditDraw", Block: model.Block{Timestamp: 999}}}, Outputs: []model.NoteOutput{{Kind: "CreditDraw", Block: model.Block{Timestamp: 888}}}}
-	if err = s.Apply(ctx, original); err != nil {
+	if err = s.Apply(ctx, testutil.WithSourceLogs(original, dep.Protocol)); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -261,7 +266,7 @@ func TestSQLiteCreditBlockContextRestartReorgAndFormatValidation(t *testing.T) {
 	replacement := original
 	replacement.Block.Hash = common.HexToHash("2")
 	replacement.Block.Timestamp = 2678401
-	if err = s.Apply(ctx, replacement); err != nil {
+	if err = s.Apply(ctx, testutil.WithSourceLogs(replacement, dep.Protocol)); err != nil {
 		t.Fatal(err)
 	}
 	check(replacement.Block)
@@ -302,7 +307,7 @@ func TestSQLiteRegistryHistory(t *testing.T) {
 		if n == 10 {
 			b.Registrations = append(b.Registrations, model.RegistrationUpdate{WalletIdentity: owner, ViewingPublicKey: []byte{3}, ClueKey: common.HexToHash("0x2"), Nonce: 18446744073709551615, LogIndex: 2})
 		}
-		if err = s.Apply(ctx, b); err != nil {
+		if err = s.Apply(ctx, testutil.WithSourceLogs(b, dep.Registry.Address)); err != nil {
 			t.Fatal(err)
 		}
 	}

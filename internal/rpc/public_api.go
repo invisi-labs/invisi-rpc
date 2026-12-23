@@ -59,8 +59,12 @@ func (a *publicAPI) GetMembership(ctx context.Context, treeID uint64, index uint
 func (a *publicAPI) GetNote(ctx context.Context, commitment common.Hash, selector json.RawMessage) (any, error) {
 	return publicResult(a.api.GetNote(ctx, commitment, selector))
 }
-func (a *publicAPI) GetEvents(ctx context.Context, r Range) (any, error) {
-	return publicResult(a.api.GetEvents(ctx, r))
+func (a *publicAPI) GetEvents(ctx context.Context, r EventsRequest) (any, error) {
+	page, err := a.api.GetEvents(ctx, r)
+	if err != nil {
+		err = eventsPublicError(err)
+	}
+	return publicResult(page, err)
 }
 func (a *publicAPI) GetCreditTransitions(ctx context.Context, r Range) (any, error) {
 	return publicResult(a.api.GetCreditTransitions(ctx, r))

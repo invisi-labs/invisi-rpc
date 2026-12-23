@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"encoding/json"
 	"math/big"
 	"path/filepath"
 	"testing"
@@ -61,15 +62,61 @@ func TestZeroTokenPreRevokeIndexesAndRemainsTerminal(t *testing.T) {
 	if err != nil || status.Status != 2 {
 		t.Fatalf("pre-revoke status: %+v %v", status, err)
 	}
-	events, err := api.GetEvents(ctx, Range{FromBlock: 10, ToBlock: 10, BlockHash: chain.block.Hash()})
+	events, err := api.GetCreditTransitions(ctx, Range{FromBlock: 10, ToBlock: 10, BlockHash: chain.block.Hash()})
 	if err != nil || len(events) != 1 || events[0].Name != "CreditRevoked" {
 		t.Fatalf("revocation events: %+v %v", events, err)
+	}
+	// Compact public discovery must include revocations even when no Note
+	// changes exist. The checkpoint alone cannot authorize coverage.
+	request := EventsRequest{FromBlock: 10, ToBlock: 10, BlockHash: head.Hash, Direction: "forward"}
+	before := call(t, h, "invisi_getEvents", []any{request}, "")
+	if before.Error == nil || before.Error.Code != -32101 {
+		t.Fatalf("unfinalized range: %s %+v", before.Result, before.Error)
+	}
+	if err := db.SaveFinalizedAnchorAt(ctx, *head, head); err != nil {
+		t.Fatal(err)
+	}
+	wrong := request
+	wrong.BlockHash = common.HexToHash("dead")
+	if bad := call(t, h, "invisi_getEvents", []any{wrong}, ""); bad.Error == nil || bad.Error.Code != -32102 {
+		t.Fatalf("wrong interval hash: %s %+v", bad.Result, bad.Error)
+	}
+	reply := call(t, h, "invisi_getEvents", []any{request}, "")
+	var page EventsPage
+	if reply.Error != nil || json.Unmarshal(reply.Result, &page) != nil || len(page.Blocks) != 1 || page.NextCursor != nil ||
+		page.Covered == nil || page.Covered.From != 10 || page.Covered.Through != 10 || page.Covered.EndHash != head.Hash {
+		t.Fatalf("compact revocation page: %s %+v", reply.Result, reply.Error)
+	}
+	var block struct {
+		Height       uint64
+		Transactions []struct {
+			TxHash  common.Hash
+			Changes []struct {
+				Name    string
+				Emitter common.Address
+				Args    struct {
+					Owner              common.Address
+					GrantID, FeeAmount string
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(page.Blocks[0], &block); err != nil || block.Height != 10 || len(block.Transactions) != 1 ||
+		block.Transactions[0].TxHash != chain.tx.Hash() || len(block.Transactions[0].Changes) != 1 {
+		t.Fatalf("compact transaction: %s %v", page.Blocks[0], err)
+	}
+	change := block.Transactions[0].Changes[0]
+	if change.Name != "CreditRevoked" || change.Emitter != dep.Protocol || change.Args.Owner != owner || change.Args.GrantID != "1" || change.Args.FeeAmount != "0" {
+		t.Fatalf("compact change: %+v", change)
 	}
 	if _, err := api.GetCreditStatus(ctx, common.Address{}, common.Address{}, "1", 10); err == nil {
 		t.Fatal("accepted zero owner")
 	}
 	// The indexed disabled ID remains terminal, and failed replay is atomic.
-	next := model.Batch{Block: model.Block{Number: 11, ParentHash: head.Hash, Hash: common.HexToHash("11")}, Events: events}
+	nextBlock := model.Block{Number: 11, ParentHash: head.Hash, Hash: common.HexToHash("11")}
+	repeated := chain.logs[0]
+	repeated.BlockNumber, repeated.BlockHash, repeated.TxHash = nextBlock.Number, nextBlock.Hash, common.HexToHash("0xf")
+	next := decodeRPCBatch(t, dep, nextBlock, []types.Log{repeated})
 	if err := db.Apply(ctx, next); err == nil {
 		t.Fatal("accepted repeated revocation")
 	}

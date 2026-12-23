@@ -51,7 +51,11 @@ func Open(ctx context.Context, url string, deployment model.Deployment) (*Store,
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
+	var hadCompact bool
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(721466908)"); err == nil {
+		err = tx.QueryRow(ctx, "SELECT to_regclass('invisi_compact_blocks') IS NOT NULL").Scan(&hadCompact)
+	}
+	if err == nil {
 		_, err = tx.Exec(ctx, schema)
 	}
 	if err == nil {
@@ -82,15 +86,9 @@ func Open(ctx context.Context, url string, deployment model.Deployment) (*Store,
 	if err == nil {
 		err = s.ensureBroadcasterProfile(ctx, tx)
 	}
+	var migrate bool
 	if err == nil {
-		_, err = tx.Exec(ctx, "INSERT INTO invisi_index_formats VALUES($1,4) ON CONFLICT DO NOTHING", s.key)
-	}
-	if err == nil {
-		var version int
-		err = tx.QueryRow(ctx, "SELECT version FROM invisi_index_formats WHERE deployment=$1", s.key).Scan(&version)
-		if err == nil && version != 4 {
-			err = errors.New("unsupported index format (legacy or incompatible): reset/recreate the development index in a separate database from the current Core deployment; shard/slot history cannot be converted to grant IDs")
-		}
+		migrate, err = s.compactWriter(ctx, tx).prepareFormat(hadCompact)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)
@@ -99,6 +97,12 @@ func Open(ctx context.Context, url string, deployment model.Deployment) (*Store,
 		tx.Rollback(ctx)
 		p.Close()
 		return nil, err
+	}
+	if migrate {
+		if err = migrateCompact(ctx, s.deployment, s.readCompact, s.withCompactWriter); err != nil {
+			s.Close()
+			return nil, fmt.Errorf("migrate compact history: %w", err)
+		}
 	}
 	return s, nil
 }
@@ -187,6 +191,9 @@ func (s *Store) Apply(ctx context.Context, b model.Batch) error {
 
 // apply runs inside the caller's deployment writer transaction.
 func (s *Store) apply(ctx context.Context, tx pgx.Tx, b model.Batch) error {
+	if missingSourceLogs(b) {
+		return errMissingLogs
+	}
 	if err := b.ValidateHeader(); err != nil {
 		return err
 	}
@@ -222,6 +229,11 @@ func (s *Store) apply(ctx context.Context, tx pgx.Tx, b model.Batch) error {
 	}
 	if _, err = tx.Exec(ctx, "INSERT INTO invisi_blocks VALUES($1,$2,$3,$4,$5)", s.key, b.Block.Number, b.Block.Hash[:], b.Block.ParentHash[:], raw); err != nil {
 		return err
+	}
+	if len(b.Logs) > 0 {
+		if err = s.compactWriter(ctx, tx).applyCompact(s.deployment, b); err != nil {
+			return err
+		}
 	}
 	if err = s.applyBroadcasters(ctx, tx, b); err != nil {
 		return err

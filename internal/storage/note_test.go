@@ -11,13 +11,14 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/invisi-labs/invisi-rpc/internal/cryptography"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
+	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 )
 
 func TestNoteLookup(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx := context.Background()
-			dep := model.Deployment{ChainID: fmt.Sprint("note-", time.Now().UnixNano()), FromBlock: 10}
+			dep := model.Deployment{ChainID: fmt.Sprint("note-", time.Now().UnixNano()), Protocol: testProtocolAddress, FromBlock: 10}
 			var s Backend
 			if backend == "sqlite" {
 				v, e := OpenSQLite(ctx, filepath.Join(t.TempDir(), "notes.db"), dep)
@@ -40,7 +41,7 @@ func TestNoteLookup(t *testing.T) {
 			defer s.Close()
 			apply := func(b model.Batch) {
 				t.Helper()
-				if e := s.Apply(ctx, b); e != nil {
+				if e := s.Apply(ctx, testutil.WithSourceLogs(b, testProtocolAddress)); e != nil {
 					t.Fatal(e)
 				}
 			}
@@ -72,7 +73,7 @@ func TestNoteLookup(t *testing.T) {
 				t.Fatal("invalid commitment membership path")
 			}
 			third := model.Batch{Block: model.Block{Number: 12, Hash: common.HexToHash("12"), ParentHash: second.Block.Hash}, Insertions: []model.Insertion{{TreeID: 1, Start: 1, Commitments: []common.Hash{common.HexToHash("124")}}}}
-			if e = s.Apply(ctx, third); e != nil {
+			if e = s.Apply(ctx, testutil.WithSourceLogs(third, testProtocolAddress)); e != nil {
 				t.Fatal(e)
 			}
 			historical, e := s.Note(ctx, leaf, 11)

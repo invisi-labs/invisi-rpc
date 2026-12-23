@@ -128,20 +128,32 @@ func TestInitialPaymentCanonicalReceipt(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if len(batch.CreatedTrees) == 0 {
-			batch.CreatedTrees = []uint64{1}
-		}
-		// The shared receipt was mined after earlier leaves. Supply their synthetic
-		// commitments solely to build a complete storage tree for this test.
+		// The receipt starts partway through tree 1. Add the preceding leaves
+		// in a separate transaction, leaving the canonical receipt untouched.
+		tree := common.BigToHash(big.NewInt(1))
+		priorTx := common.HexToHash("0x100")
+		storedLogs := []types.Log{{Address: dep.Protocol, BlockNumber: block.Number, BlockHash: block.Hash, TxHash: priorTx,
+			Topics: []common.Hash{contract.Events["TreeCreated"].ID, tree}, Data: []byte{}}}
 		if start := batch.Insertions[0].Start; start > 0 {
-			prior := make([]common.Hash, start)
+			prior := make([][32]byte, start)
 			for i := range prior {
 				prior[i] = common.BigToHash(big.NewInt(int64(i + 1)))
 			}
-			batch.Insertions[0].Commitments = append(prior, batch.Insertions[0].Commitments...)
-			batch.Insertions[0].Start = 0
+			insert := contract.Events["CommitmentsInserted"]
+			encoded, e := insert.Inputs.NonIndexed().Pack(uint32(0), prior)
+			if e != nil {
+				t.Fatal(e)
+			}
+			storedLogs = append(storedLogs, types.Log{Address: dep.Protocol, BlockNumber: block.Number, BlockHash: block.Hash, TxHash: priorTx,
+				Index: 1, Topics: []common.Hash{insert.ID, tree}, Data: encoded})
 		}
-		if e = db.Apply(ctx, batch); e != nil {
+		offset := uint(len(storedLogs))
+		for _, log := range logs {
+			log.TxIndex++
+			log.Index += offset
+			storedLogs = append(storedLogs, log)
+		}
+		if e = db.Apply(ctx, decodeRPCBatch(t, dep, block, storedLogs)); e != nil {
 			db.Close()
 			t.Fatal(e)
 		}

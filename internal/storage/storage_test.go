@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/invisi-labs/invisi-rpc/internal/cryptography"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
+	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 )
 
 func TestPostgresAtomicHistoryRollback(t *testing.T) {
@@ -22,7 +23,7 @@ func TestPostgresAtomicHistoryRollback(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
 	ctx := context.Background()
-	dep := model.Deployment{ChainID: fmt.Sprintf("storage-test-%d", time.Now().UnixNano()), FromBlock: 10}
+	dep := model.Deployment{ChainID: fmt.Sprintf("storage-test-%d", time.Now().UnixNano()), Protocol: testProtocolAddress, FromBlock: 10}
 	s, err := Open(ctx, url, dep)
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +33,7 @@ func TestPostgresAtomicHistoryRollback(t *testing.T) {
 	defer s.pool.Exec(ctx, "DELETE FROM invisi_blocks WHERE deployment=$1", s.key)
 	apply := func(b model.Batch) {
 		t.Helper()
-		if err := s.Apply(ctx, b); err != nil {
+		if err := s.Apply(ctx, testutil.WithSourceLogs(b, dep.Protocol)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -105,7 +106,7 @@ func TestPostgresAtomicHistoryRollback(t *testing.T) {
 		t.Fatalf("rollback roots: %v %v", roots, err)
 	}
 	s.ValidateRoot = func(context.Context, model.Root) error { return errors.New("chain root mismatch") }
-	if err = s.Apply(ctx, b11); err == nil {
+	if err = s.Apply(ctx, testutil.WithSourceLogs(b11, dep.Protocol)); err == nil {
 		t.Fatal("root validation should reject transaction")
 	}
 	head, err := s.Checkpoint(ctx)
@@ -116,7 +117,7 @@ func TestPostgresAtomicHistoryRollback(t *testing.T) {
 	apply(b11)
 	bad := b12
 	bad.Block.ParentHash = common.Hash{}
-	if err = s.Apply(ctx, bad); err == nil {
+	if err = s.Apply(ctx, testutil.WithSourceLogs(bad, dep.Protocol)); err == nil {
 		t.Fatal("bad parent accepted")
 	}
 	other, err := Open(ctx, url, model.Deployment{ChainID: dep.ChainID, Protocol: common.HexToAddress("0x1"), FromBlock: 10})
@@ -136,7 +137,7 @@ func snapshotStore(t *testing.T) (*Store, context.Context) {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
 	ctx := context.Background()
-	dep := model.Deployment{ChainID: fmt.Sprintf("snapshot-test-%d", time.Now().UnixNano()), FromBlock: 20}
+	dep := model.Deployment{ChainID: fmt.Sprintf("snapshot-test-%d", time.Now().UnixNano()), Protocol: common.HexToAddress("0x1"), FromBlock: 20}
 	s, err := Open(ctx, url, dep)
 	if err != nil {
 		t.Fatal(err)
@@ -155,7 +156,7 @@ func snapshotStore(t *testing.T) (*Store, context.Context) {
 func snapshotBatches() []model.Batch {
 	first := model.Batch{Block: model.Block{Number: 20, Hash: common.HexToHash("0x20")}, CreatedTrees: []uint64{1}, Insertions: []model.Insertion{{TreeID: 1, Commitments: []common.Hash{common.HexToHash("0x1")}}}}
 	second := model.Batch{Block: model.Block{Number: 21, Hash: common.HexToHash("0x21"), ParentHash: first.Block.Hash}, Insertions: []model.Insertion{{TreeID: 1, Start: 1, Commitments: []common.Hash{common.HexToHash("0x2")}}}, Nullifiers: []common.Hash{common.HexToHash("0xabc")}}
-	return []model.Batch{first, second}
+	return []model.Batch{testutil.WithSourceLogs(first, common.HexToAddress("0x1")), testutil.WithSourceLogs(second, common.HexToAddress("0x1"))}
 }
 func TestPostgresImportAtomicity(t *testing.T) {
 	s, ctx := snapshotStore(t)
@@ -268,7 +269,7 @@ func TestPostgresCreditBlockContextAndFormatValidation(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
 	ctx := context.Background()
-	dep := model.Deployment{ChainID: fmt.Sprintf("credit-%d", time.Now().UnixNano()), FromBlock: 1}
+	dep := model.Deployment{ChainID: fmt.Sprintf("credit-%d", time.Now().UnixNano()), Protocol: testProtocolAddress, FromBlock: 1}
 	s, err := Open(ctx, url, dep)
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +279,7 @@ func TestPostgresCreditBlockContextAndFormatValidation(t *testing.T) {
 	defer s.pool.Exec(ctx, "DELETE FROM invisi_deployments WHERE deployment=$1", s.key)
 	defer s.pool.Exec(ctx, "DELETE FROM invisi_blocks WHERE deployment=$1", s.key)
 	b := model.Batch{Block: model.Block{Number: 1, Hash: common.HexToHash("1"), Timestamp: 2678400}, CreatedTrees: []uint64{1}, Events: []model.Event{{Name: "CreditDraw"}}, Outputs: []model.NoteOutput{{Kind: "CreditDraw"}}}
-	if err = s.Apply(ctx, b); err != nil {
+	if err = s.Apply(ctx, testutil.WithSourceLogs(b, dep.Protocol)); err != nil {
 		t.Fatal(err)
 	}
 	cp, err := s.Checkpoint(ctx)
@@ -336,7 +337,7 @@ func TestPostgresRegistryHistory(t *testing.T) {
 		if n == 10 {
 			b.Registrations = append(b.Registrations, model.RegistrationUpdate{WalletIdentity: owner, ViewingPublicKey: []byte{3}, ClueKey: common.HexToHash("0x2"), Nonce: 18446744073709551615, LogIndex: 2})
 		}
-		if err = s.Apply(ctx, b); err != nil {
+		if err = s.Apply(ctx, testutil.WithSourceLogs(b, dep.Registry.Address)); err != nil {
 			t.Fatal(err)
 		}
 	}

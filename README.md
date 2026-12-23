@@ -12,6 +12,14 @@ invisi-rpc (chain authentication / indexing / pagination)
 
 The service does not depend on the wallet SDK. Shared settlement fixtures are maintained in `../invisi-sdk-go/protocol/settlement`; regenerate them from that module with `node generate.mjs`.
 
+## Compact history on this branch
+
+`invisi_getEvents` returns sparse public events over up to 1,000,000 requested heights. Omit `blockHash` to scan through the locally verified height or supply the exact end hash to require the full range. Each page targets 2 MiB and has an 8 MiB hard limit. Only merge processed `covered` intervals. Follow `nextCursor` to finish this round, then request any remaining heights separately. The Note and Credit range APIs retain their original contracts.
+
+The background indexer verifies chain finality and advances the existing durable anchor. `invisi_getEvents` reads local data without calling upstream. `invisi_getStatus` retains its original response and samples live native heads. Unhealthy indexing suspends compact reads until verification succeeds. Confirmed conflicts stay fenced.
+
+See the [API contract](api.md#compact-history) and [database upgrade steps](cammand.md#compact-history-upgrade). Stop older writers before allowing a new process to open an existing database. Replicas serving the same cursors should share `INVISI_RPC_COMPACT_CURSOR_KEY`.
+
 ## Release downloads
 
 Service and SDK version numbers are independent. This development branch consumes Go SDK v1.3.6; see [CHANGELOG.md](CHANGELOG.md) and `go.mod` for the dependencies of each service revision.
@@ -140,7 +148,7 @@ RPC imports public protocol modules and does not construct a prover or download 
 
 Current Credit indexing follows the committed SDK uint128 grant-ID ABI: `invisi_getCreditStatus(owner, token, decimalGrantId, atBlock)` returns canonical block metadata and status 0 (unknown), 1 (active), or 2 (permanently disabled). IDs are positive canonical decimal strings, scoped by chain, Core, owner and token; pre-revoke is supported and IDs cannot be reused. Fee-free zero-token pre-revocations are indexed and queryable without blocking checkpoint progress; grant owners remain nonzero. The retired allocation and bitmap endpoints are removed. Protocol/API version remains 1.
 
-Index and snapshot format 4 reject legacy shard/slot history. Reset or recreate development indexes and snapshots for the freshly deployed current Core; legacy IDs cannot be inferred or converted. The historical testnet deployment above is provenance for that instance, not an assertion that it supports the current Credit ABI. See [API compatibility and upgrade policy](api.md).
+Index format 5 and snapshot format 4 reject legacy shard/slot history. Compatible format-4 indexes migrate when opened. Reset or recreate development indexes and snapshots for the freshly deployed current Core; legacy IDs cannot be inferred or converted. The historical testnet deployment above is provenance for that instance, not an assertion that it supports the current Credit ABI. See [API compatibility and upgrade policy](api.md).
 
 ## Client-IP request limits
 

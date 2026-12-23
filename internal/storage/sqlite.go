@@ -97,7 +97,11 @@ func OpenSQLite(ctx context.Context, path string, d model.Deployment) (*SQLiteSt
 		return nil, e
 	}
 	defer tx.Rollback(ctx)
-	if _, e = tx.Exec(ctx, sqliteSchema); e == nil {
+	var hadCompact bool
+	if e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='invisi_compact_blocks')").Scan(&hadCompact); e == nil {
+		_, e = tx.Exec(ctx, sqliteSchema)
+	}
+	if e == nil {
 		_, e = tx.Exec(ctx, "INSERT INTO invisi_deployments VALUES(?1,?2,?3) ON CONFLICT DO NOTHING", s.key, d.FromBlock, d.RuntimeCodeHash[:])
 	}
 	if e == nil {
@@ -122,15 +126,9 @@ func OpenSQLite(ctx context.Context, path string, d model.Deployment) (*SQLiteSt
 	if e == nil {
 		e = s.ensureBroadcasterProfile(ctx, tx)
 	}
+	var migrate bool
 	if e == nil {
-		_, e = tx.Exec(ctx, "INSERT INTO invisi_index_formats VALUES(?1,4) ON CONFLICT DO NOTHING", s.key)
-	}
-	if e == nil {
-		var version int
-		e = tx.QueryRow(ctx, "SELECT version FROM invisi_index_formats WHERE deployment=?1", s.key).Scan(&version)
-		if e == nil && version != 4 {
-			e = errors.New("unsupported index format (legacy or incompatible): reset/recreate the development index in a separate database from the current Core deployment; shard/slot history cannot be converted to grant IDs")
-		}
+		migrate, e = s.compactWriter(ctx, tx).prepareFormat(hadCompact)
 	}
 	if e == nil {
 		e = tx.Commit(ctx)
@@ -139,6 +137,12 @@ func OpenSQLite(ctx context.Context, path string, d model.Deployment) (*SQLiteSt
 		tx.Rollback(ctx)
 		s.Close()
 		return nil, e
+	}
+	if migrate {
+		if e = migrateCompact(ctx, s.deployment, s.readCompact, s.withCompactWriter); e != nil {
+			s.Close()
+			return nil, fmt.Errorf("migrate compact history: %w", e)
+		}
 	}
 	return s, nil
 }
@@ -154,6 +158,21 @@ CREATE TABLE IF NOT EXISTS invisi_blocks (
  deployment TEXT NOT NULL, number INTEGER NOT NULL, hash BLOB NOT NULL, parent_hash BLOB NOT NULL, batch TEXT NOT NULL,
  PRIMARY KEY(deployment,number)
 );
+CREATE TABLE IF NOT EXISTS invisi_compact_blocks (
+ deployment text NOT NULL, format_version integer NOT NULL, block_number bigint NOT NULL,
+ part integer NOT NULL CHECK(part>=0), parts integer NOT NULL CHECK(parts>part),
+ tx_count integer NOT NULL CHECK(tx_count>0), event_count integer NOT NULL CHECK(event_count>0),
+ compact_bytes bigint NOT NULL CHECK(compact_bytes>0), oversize integer NOT NULL DEFAULT 0 CHECK(oversize IN (0,1)),
+ compact_data BLOB,
+ CHECK((oversize=0 AND compact_data IS NOT NULL AND length(compact_data)=compact_bytes)
+    OR (oversize=1 AND compact_data IS NULL AND part=0 AND parts=1)),
+ PRIMARY KEY(deployment,block_number,format_version,part),
+ FOREIGN KEY(deployment,block_number) REFERENCES invisi_blocks(deployment,number) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS invisi_compact_scan ON invisi_compact_blocks
+ (deployment,format_version,block_number,part,parts,compact_bytes,event_count,oversize);
+CREATE INDEX IF NOT EXISTS invisi_nonempty_log_heights ON invisi_blocks(deployment,number)
+ WHERE json_type(batch,'$.logs[0]') IS NOT NULL;
 CREATE TABLE IF NOT EXISTS invisi_trees (
  deployment TEXT NOT NULL, tree_id INTEGER NOT NULL, block_number INTEGER NOT NULL,
  PRIMARY KEY(deployment,tree_id), FOREIGN KEY(deployment,block_number) REFERENCES invisi_blocks ON DELETE CASCADE
@@ -273,6 +292,9 @@ func (s *SQLiteStore) Apply(ctx context.Context, b model.Batch) error {
 	return tx.Commit(ctx)
 }
 func (s *SQLiteStore) apply(ctx context.Context, tx *sqliteTx, b model.Batch) error {
+	if missingSourceLogs(b) {
+		return errMissingLogs
+	}
 	if err := b.ValidateHeader(); err != nil {
 		return err
 	}
@@ -309,6 +331,11 @@ func (s *SQLiteStore) apply(ctx context.Context, tx *sqliteTx, b model.Batch) er
 	}
 	if _, err = tx.Exec(ctx, "INSERT INTO invisi_blocks VALUES(?1,?2,?3,?4,?5)", s.key, b.Block.Number, b.Block.Hash[:], b.Block.ParentHash[:], raw); err != nil {
 		return err
+	}
+	if len(b.Logs) > 0 {
+		if err = s.compactWriter(ctx, tx).applyCompact(s.deployment, b); err != nil {
+			return err
+		}
 	}
 	if err = s.applyBroadcasters(ctx, tx, b); err != nil {
 		return err

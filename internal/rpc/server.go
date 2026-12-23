@@ -37,9 +37,13 @@ type FinalityReader interface {
 	Read(context.Context) finality.Snapshot
 }
 type API struct {
+	// Configure before serving. Replicas use the same key for stateless cursor handoff.
+	// A zero value selects the process's ephemeral key.
+	CompactCursorKey  [32]byte `json:"-"`
 	HistoricalHeaders HistoricalHeaderSource
 	ChainState        ChainStateReader
-	Finality          FinalityReader
+	Finality          FinalityReader // Live status and Note confirmation.
+	IndexHealth       func() error   // Worker liveness only. Heights come from the database.
 	Transactions      TransactionReader
 	Store             Backend
 	Deployment        model.Deployment
@@ -71,10 +75,18 @@ func New(store Backend, d model.Deployment, protocolVersion string) (*API, error
 	}
 	return &API{Store: store, Deployment: d, version: VersionInfo{APIVersion: protocol.APIVersion, ProtocolVersion: protocolVersion}}, nil
 }
+
+func (a *API) checkIndex() error {
+	if a.IndexHealth == nil {
+		return nil
+	}
+	return a.IndexHealth()
+}
+
 func (a *API) GetStatus(ctx context.Context) (Status, error) {
 	h, e := a.Store.Checkpoint(ctx)
 	f := finality.Unavailable()
-	if a.Finality != nil {
+	if e == nil && ctx.Err() == nil && a.Finality != nil {
 		f = a.Finality.Read(ctx)
 	}
 	return Status{VersionInfo: a.version, Deployment: a.Deployment, IndexedHead: h, Finality: f}, e
@@ -134,7 +146,7 @@ func (a *API) GetNote(ctx context.Context, commitment common.Hash, atBlock uint6
 	return result, nil
 }
 
-// MaxUpdateBlocks is the inclusive block limit for every ranged RPC query.
+// MaxUpdateBlocks is the inclusive block limit for the original Range queries.
 const MaxUpdateBlocks = 10000
 
 // Every ranged query is bound to a canonical indexed end-block hash.
@@ -166,7 +178,7 @@ func checkResponseSize(value any) error {
 	return nil
 }
 
-func (a *API) GetEvents(ctx context.Context, r Range) ([]model.Event, error) {
+func (a *API) loadAnchoredEvents(ctx context.Context, r Range) ([]model.Event, error) {
 	if e := a.checkRange(ctx, r); e != nil {
 		return nil, e
 	}
@@ -196,7 +208,7 @@ func (a *API) loadEvents(ctx context.Context, r Range) ([]model.Event, error) {
 }
 
 func (a *API) GetCreditTransitions(ctx context.Context, r Range) ([]model.Event, error) {
-	events, e := a.GetEvents(ctx, r)
+	events, e := a.loadAnchoredEvents(ctx, r)
 	if e != nil {
 		return nil, e
 	}

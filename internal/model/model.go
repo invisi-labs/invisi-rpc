@@ -188,17 +188,30 @@ func (b *Batch) BindBlockContext() {
 	}
 }
 
-// UnmarshalJSON requires a current block record for persisted and snapshot batches.
+// Track the field without copying potentially large raw logs. A nil slice is
+// serialized as null, while an absent field cannot establish empty coverage.
+type logsPresent bool
+
+func (p *logsPresent) UnmarshalJSON([]byte) error {
+	*p = true
+	return nil
+}
+
+// UnmarshalJSON requires the block and source logs in persisted and snapshot batches.
 func (b *Batch) UnmarshalJSON(data []byte) error {
 	var required struct {
 		Block  *Block          `json:"block"`
 		Header json.RawMessage `json:"header"`
+		Logs   logsPresent     `json:"logs"`
 	}
 	if err := json.Unmarshal(data, &required); err != nil {
 		return err
 	}
 	if required.Block == nil {
 		return errors.New("batch block is required")
+	}
+	if !required.Logs {
+		return errors.New("batch logs field is required")
 	}
 	type batch Batch
 	var value batch

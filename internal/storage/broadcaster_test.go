@@ -13,6 +13,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
+	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 )
 
 func TestSQLiteBroadcasterLifecycle(t *testing.T) {
@@ -39,7 +40,7 @@ func TestSQLiteBroadcasterLifecycle(t *testing.T) {
 		if n == 10 {
 			b.Broadcasters = []model.BroadcasterUpdate{{Operator: operator, Endpoint: "https://updated.example", QuoteSigner: operator, FeeRecipient: operator, LogIndex: 1}, {Operator: operator, Enabled: &off, LogIndex: 2}}
 		}
-		if err = s.Apply(ctx, b); err != nil {
+		if err = s.Apply(ctx, testutil.WithSourceLogs(b, dep.BroadcasterRegistry.Address)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -102,7 +103,7 @@ func TestSQLiteBroadcasterPaginationAndPins(t *testing.T) {
 		updates = append(updates, model.BroadcasterUpdate{Operator: operator, Endpoint: "https://relay.example", QuoteSigner: operator, FeeRecipient: operator, LogIndex: uint(i * 2)}, model.BroadcasterUpdate{Operator: operator, Enabled: &on, LogIndex: uint(i*2 + 1)})
 	}
 	b := model.Batch{Block: model.Block{Number: 8, Hash: common.HexToHash("0x8")}, Broadcasters: updates}
-	if err = s.Apply(ctx, b); err != nil {
+	if err = s.Apply(ctx, testutil.WithSourceLogs(b, dep.BroadcasterRegistry.Address)); err != nil {
 		t.Fatal(err)
 	}
 	first, err := s.Broadcasters(ctx, model.BroadcasterQuery{Limit: 2})
@@ -139,6 +140,7 @@ func TestPostgresBroadcasterRollbackAndImport(t *testing.T) {
 	operator := common.HexToAddress("0x1234")
 	on, off := true, false
 	first := model.Batch{Block: model.Block{Number: 8, Hash: common.HexToHash("0x8")}, Broadcasters: []model.BroadcasterUpdate{{Operator: operator, Endpoint: "https://first.example", QuoteSigner: operator, FeeRecipient: operator, LogIndex: 1}, {Operator: operator, Enabled: &on, LogIndex: 2}}}
+	first = testutil.WithSourceLogs(first, dep.BroadcasterRegistry.Address)
 	if err = s.Apply(ctx, first); err != nil {
 		t.Fatal(err)
 	}
@@ -146,6 +148,7 @@ func TestPostgresBroadcasterRollbackAndImport(t *testing.T) {
 		t.Fatal("idempotent replay", err)
 	}
 	second := model.Batch{Block: model.Block{Number: 9, Hash: common.HexToHash("0x9"), ParentHash: first.Block.Hash}, Broadcasters: []model.BroadcasterUpdate{{Operator: operator, Enabled: &off, LogIndex: 1}}}
+	second = testutil.WithSourceLogs(second, dep.BroadcasterRegistry.Address)
 	if err = s.Apply(ctx, second); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +238,7 @@ func TestBroadcasterFullStateHistory(t *testing.T) {
 			a, b, c := common.HexToAddress("0x10"), common.HexToAddress("0x01"), common.HexToAddress("0x20")
 			off, on := false, true
 			b8 := model.Batch{Block: model.Block{Number: 8, Hash: common.HexToHash("0x08")}, Broadcasters: []model.BroadcasterUpdate{broadcasterSet(a, "https://a.example", 1), broadcasterSet(b, "https://b.example", 2)}}
+			b8 = testutil.WithSourceLogs(b8, dep.BroadcasterRegistry.Address)
 			if e := s.Apply(ctx, b8); e != nil {
 				t.Fatal(e)
 			}
@@ -246,6 +250,7 @@ func TestBroadcasterFullStateHistory(t *testing.T) {
 				t.Fatalf("set-only and ordering: %+v %v", page, e)
 			}
 			b9 := model.Batch{Block: model.Block{Number: 9, Hash: common.HexToHash("0x09"), ParentHash: b8.Block.Hash}, Broadcasters: []model.BroadcasterUpdate{{Operator: a, Enabled: &off, LogIndex: 1}, broadcasterSet(a, "https://updated.example", 2), {Operator: b, Enabled: &off, LogIndex: 3}}}
+			b9 = testutil.WithSourceLogs(b9, dep.BroadcasterRegistry.Address)
 			if e = s.Apply(ctx, b9); e != nil {
 				t.Fatal(e)
 			}
@@ -268,6 +273,7 @@ func TestBroadcasterFullStateHistory(t *testing.T) {
 				t.Fatal("excess limit accepted")
 			}
 			b10 := model.Batch{Block: model.Block{Number: 10, Hash: common.HexToHash("0x10"), ParentHash: b9.Block.Hash}, Broadcasters: []model.BroadcasterUpdate{{Operator: a, Enabled: &on, LogIndex: 1}, broadcasterSet(c, "https://c.example", 2)}}
+			b10 = testutil.WithSourceLogs(b10, dep.BroadcasterRegistry.Address)
 			if e = s.Apply(ctx, b10); e != nil {
 				t.Fatal(e)
 			}

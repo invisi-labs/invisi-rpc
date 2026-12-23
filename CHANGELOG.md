@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Read compact events directly from the database using the existing checkpoint, finalized anchor and conflict flag. Keep live status reads independent of the indexer's progress. Pause compact reads on indexing failures and preserve confirmed conflicts across restarts.
+- Replace the public `invisi_getEvents` array with sparse pages. Omit `blockHash` to select the verified intersection on the first page. Bidirectional cursors pin the effective end across head advances. Explicit hashes retain strict end checks. A null cursor ends the round, and only `covered` advances progress. The status response and existing Note and Credit range APIs stay unchanged.
+- Generate compact data during atomic block writes and imports. Upgrade PostgreSQL and SQLite indexes from format 4 to 5 on open, preserving snapshot format 4. Stop older writers before upgrading.
+
 - Recover missing historical receipts during settlement range replay using one verified block receipt bundle per affected block and page. Preserve canonical snapshot checks, paging and hash-only lookup behavior.
 
 ## 1.3.8

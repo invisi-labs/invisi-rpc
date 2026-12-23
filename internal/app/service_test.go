@@ -27,6 +27,7 @@ import (
 	"github.com/invisi-labs/invisi-rpc/internal/model"
 	apirpc "github.com/invisi-labs/invisi-rpc/internal/rpc"
 	"github.com/invisi-labs/invisi-rpc/internal/storage"
+	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 )
 
 // chainRPCFixture exposes actual Ethereum JSON-RPC wire responses, allowing the
@@ -291,6 +292,13 @@ func (f *chainRPCFixture) Call(_ context.Context, args map[string]json.RawMessag
 	}
 	return result, nil
 }
+func treeFixture(addr common.Address, b model.Block) model.Batch {
+	return testutil.WithSourceLogs(model.Batch{
+		Block: b, CreatedTrees: []uint64{1},
+		Insertions: []model.Insertion{{TreeID: 1, Commitments: []common.Hash{common.HexToHash("1")}, LogIndex: 1}},
+	}, addr)
+}
+
 func TestVerifySavedStateCanonicalCheckpointAndRoots(t *testing.T) {
 	cfg := serviceConfig(t)
 	fixture := &chainRPCFixture{latest: 11}
@@ -305,7 +313,7 @@ func TestVerifySavedStateCanonicalCheckpointAndRoots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := model.Batch{Block: model.Block{Number: 10, Timestamp: firstHeader.Time, Hash: firstHeader.Hash()}, CreatedTrees: []uint64{1}, Insertions: []model.Insertion{{TreeID: 1, Commitments: []common.Hash{common.HexToHash("0x1")}}}}
+	first := treeFixture(cfg.Deployment.Protocol, model.Block{Number: 10, Timestamp: firstHeader.Time, Hash: firstHeader.Hash()})
 	if err = store.Apply(context.Background(), first); err != nil {
 		t.Fatal(err)
 	}

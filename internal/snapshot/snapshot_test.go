@@ -20,6 +20,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
 	"github.com/invisi-labs/invisi-rpc/internal/storage"
+	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 	sdkcontracts "github.com/invisi-labs/invisi-sdk-go/protocol/contracts"
 )
 
@@ -62,6 +63,9 @@ func (s *fakeStore) Import(ctx context.Context, next func() (model.Batch, error)
 func fixture() (model.Deployment, []model.Batch) {
 	dep := model.Deployment{ChainID: "31337", Protocol: common.HexToAddress("1234"), FromBlock: 10, RuntimeCodeHash: common.HexToHash("abcd")}
 	bs := []model.Batch{{Block: model.Block{Number: 10, Hash: common.HexToHash("10")}, CreatedTrees: []uint64{1}}, {Block: model.Block{Number: 11, Hash: common.HexToHash("11"), ParentHash: common.HexToHash("10")}, Insertions: []model.Insertion{{TreeID: 1, Commitments: []common.Hash{common.HexToHash("01")}}}, Nullifiers: []common.Hash{common.HexToHash("02")}}}
+	for i := range bs {
+		bs[i] = testutil.WithSourceLogs(bs[i], dep.Protocol)
+	}
 	return dep, bs
 }
 func fileHash(t *testing.T, path string) string {
@@ -543,6 +547,7 @@ func TestCreditTimestampSnapshotRoundTrip(t *testing.T) {
 		bs[i].Block.Timestamp = 2678400 + uint64(i)
 		bs[i].Events = []model.Event{{Name: "CreditDraw"}}
 		bs[i].BindBlockContext()
+		bs[i] = testutil.WithSourceLogs(bs[i], dep.Protocol)
 	}
 	last := bs[len(bs)-1].Block
 	source := &fakeStore{batches: bs, head: &last}
@@ -621,6 +626,7 @@ func TestRegistrySnapshotRoundTripAndPins(t *testing.T) {
 		b := model.Batch{Block: model.Block{Number: n, Hash: common.BigToHash(new(big.Int).SetUint64(n)), ParentHash: common.BigToHash(new(big.Int).SetUint64(n - 1))}}
 		if n == 8 || n == 10 {
 			b.Registrations = []model.RegistrationUpdate{{WalletIdentity: owner, ViewingPublicKey: []byte{2}, ClueKey: common.HexToHash("0x1"), Nonce: n, LogIndex: 1}}
+			b = testutil.WithSourceLogs(b, dep.Registry.Address)
 		}
 		if err = source.Apply(ctx, b); err != nil {
 			t.Fatal(err)
@@ -674,6 +680,7 @@ func TestBroadcasterSnapshotRoundTripAndPins(t *testing.T) {
 		if n == 10 {
 			b.Broadcasters = []model.BroadcasterUpdate{{Operator: owner, Enabled: &off, LogIndex: 1}}
 		}
+		b = testutil.WithSourceLogs(b, dep.BroadcasterRegistry.Address)
 		if err = source.Apply(ctx, b); err != nil {
 			t.Fatal(err)
 		}
@@ -739,5 +746,46 @@ func TestSQLiteRejectPreviousUnifiedEventSchema(t *testing.T) {
 	}
 	if head, e := destination.Checkpoint(ctx); e != nil || head != nil {
 		t.Fatalf("legacy restore changed index %v %v", head, e)
+	}
+}
+
+func TestSnapshotRequiresExplicitLogsForEmptyCoverage(t *testing.T) {
+	dep, _ := fixture()
+	b := model.Block{Number: dep.FromBlock, Timestamp: 1, Hash: common.HexToHash("0x10")}
+	h := header(dep)
+	for _, logs := range []string{"missing", "null", "[]"} {
+		t.Run(logs, func(t *testing.T) {
+			block := map[string]any{"block": b}
+			if logs != "missing" {
+				block["logs"] = json.RawMessage(logs)
+			}
+			path := filepath.Join(t.TempDir(), "empty.gz")
+			f, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gz := gzip.NewWriter(f)
+			enc := json.NewEncoder(gz)
+			for _, r := range []any{record{Type: "header", Header: &h}, map[string]any{"type": "block", "batch": block}, record{Type: "footer", Checkpoint: &b}} {
+				if err = enc.Encode(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = gz.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			dest := &fakeStore{}
+			err = Restore(context.Background(), dest, dep, path, "")
+			if logs == "missing" {
+				if err == nil || !strings.Contains(err.Error(), "batch logs") || len(dest.committed) != 0 {
+					t.Fatal("unverified empty block", err)
+				}
+			} else if err != nil || len(dest.committed) != 1 {
+				t.Fatal("valid empty block", err)
+			}
+		})
 	}
 }

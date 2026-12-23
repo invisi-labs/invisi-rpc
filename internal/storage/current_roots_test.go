@@ -10,6 +10,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
+	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 )
 
 func assertCurrentRoots(t *testing.T, s Backend) {
@@ -19,7 +20,7 @@ func assertCurrentRoots(t *testing.T, s Backend) {
 	second := model.Batch{Block: model.Block{Number: 11, Hash: common.HexToHash("0x11"), ParentHash: first.Block.Hash}, Insertions: []model.Insertion{{TreeID: 7, Commitments: []common.Hash{common.HexToHash("0x01")}}}}
 	third := model.Batch{CreatedTrees: []uint64{9}, Block: model.Block{Number: 12, Hash: common.HexToHash("0x12"), ParentHash: second.Block.Hash}, Insertions: []model.Insertion{{TreeID: 7, Start: 1, Commitments: []common.Hash{common.HexToHash("0x02")}}}}
 	for _, b := range []model.Batch{first, second, third} {
-		if e := s.Apply(ctx, b); e != nil {
+		if e := s.Apply(ctx, testutil.WithSourceLogs(b, testProtocolAddress)); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -62,7 +63,7 @@ func assertCurrentRoots(t *testing.T, s Backend) {
 func TestSQLiteCurrentRoots(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "roots.sqlite")
-	dep := model.Deployment{ChainID: "1", FromBlock: 10}
+	dep := model.Deployment{ChainID: "1", Protocol: testProtocolAddress, FromBlock: 10}
 	s, e := OpenSQLite(ctx, path, dep)
 	if e != nil {
 		t.Fatal(e)
@@ -89,7 +90,7 @@ func TestPostgresCurrentRoots(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
 	ctx := context.Background()
-	s, e := Open(ctx, url, model.Deployment{ChainID: fmt.Sprintf("current-roots-%d", time.Now().UnixNano()), FromBlock: 10})
+	s, e := Open(ctx, url, model.Deployment{ChainID: fmt.Sprintf("current-roots-%d", time.Now().UnixNano()), Protocol: testProtocolAddress, FromBlock: 10})
 	if e != nil {
 		t.Fatal(e)
 	}

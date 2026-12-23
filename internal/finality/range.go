@@ -11,9 +11,7 @@ import (
 // Finalized performs the full normal finality/anchor checks. A nil block means
 // no native finalized capability is available for the history fast path.
 func (r *Reader) Finalized(ctx context.Context) (*model.Block, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out, e := r.read(ctx)
+	out, e := r.checkIndex(ctx)
 	if e != nil {
 		return nil, e
 	}
@@ -48,6 +46,8 @@ func (r *Reader) ValidateAnchor(ctx context.Context, anchor model.Block) error {
 		return ErrFinalityConflict
 	}
 	if finalized.Block.Number < anchor.Number {
+		// Block admission immediately, even while this writer rolls back.
+		r.health.observe(false)
 		return fmt.Errorf("native finalized regressed behind accepted anchor")
 	}
 	if finalized.Block.Number > anchor.Number {

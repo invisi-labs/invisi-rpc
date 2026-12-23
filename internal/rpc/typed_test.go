@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/invisi-labs/invisi-rpc/internal/model"
 	"github.com/invisi-labs/invisi-rpc/internal/storage"
 )
 
@@ -42,12 +41,7 @@ func TestTypedRPCSQLiteStateGrantAndTransactionBoundaries(t *testing.T) {
 	api.Store = s
 	owner, token := common.HexToAddress("1"), common.HexToAddress("2")
 	note, state := common.HexToHash("3"), common.HexToHash("4")
-	b := *fake.batch
-	b.CreatedTrees = []uint64{1}
-	b.Insertions = []model.Insertion{{TreeID: 1, Commitments: []common.Hash{note, state}}}
-	b.Outputs = []model.NoteOutput{{TreeID: 1, Commitment: note, TransactionHash: tx}}
-	b.CreditStates = []model.CreditState{{TreeID: 1, LeafIndex: 1, Commitment: state, TransactionHash: tx, Deliveries: []model.Delivery{{Clue: []byte{255}}, {Clue: []byte{255}}}}}
-	b.Events = []model.Event{{Name: "CreditCreated", TransactionHash: tx, Data: []byte(`{"owner":"` + owner.Hex() + `","token":"` + token.Hex() + `","grantId":"1"}`)}}
+	b := creditDrawBatch(t, api.Deployment, fake.batch.Block, tx)
 	if e = s.Apply(ctx, b); e != nil {
 		t.Fatal(e)
 	}

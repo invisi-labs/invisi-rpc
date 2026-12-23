@@ -115,7 +115,7 @@ The file structure is `{ "version": 1, "chains": { "42161": { "name": "Private A
 
 Optional `registry` and `broadcasterRegistry` entries use the same `{address,runtimeCodeHash,fromBlock}` contract shape as `protocol`. Set them in the deployment catalog before `chain add`; they are copied into the initialized configuration. For a stopped existing installation, review and set the deployment metadata explicitly rather than expecting later catalog edits to retarget it. All configured event source addresses must be distinct. No registry address is built into the service. The contiguous event stream begins at the earliest configured deployment block, and registration updates commit and roll back with their blocks. Changing/adding registry pins to a populated index requires a reviewed fresh database; configuration changes must never silently omit earlier registrations.
 
-Index format 4 and snapshot format 4 retain explicit canonical block timestamps, typed Note/Credit projections and registry histories. The current `invisi-core-v1-unified-receipts` snapshot source profile pins the Protocol, receiving Registry and Broadcaster Registry ABIs and all configured deployments. Incompatible experimental databases and older snapshot source profiles must be rebuilt/exported with the current indexer; the service never deletes or resets them automatically. Historical normalized records restored from a snapshot inherit publisher trust. Startup checks the saved checkpoint timestamp against its canonical header before serving.
+Index format 5 and snapshot format 4 retain explicit canonical block timestamps, typed Note/Credit projections and registry histories. The current `invisi-core-v1-unified-receipts` snapshot source profile pins the Protocol, receiving Registry and Broadcaster Registry ABIs and all configured deployments. Incompatible experimental databases and older snapshot source profiles must be rebuilt/exported with the current indexer; the service never deletes or resets them automatically. Historical normalized records restored from a snapshot inherit publisher trust. Startup checks the saved checkpoint timestamp against its canonical header before serving.
 
 `chain add` resolves selected records into `config.json`. Subsequent catalog changes do not silently retarget an initialized node. `run` verifies every RPC's chain ID and runtime hash before serving. The database also rejects mismatched persisted deployment information.
 
@@ -164,6 +164,7 @@ export INVISI_RPC_LISTEN=127.0.0.1:8080
 | `INVISI_RPC_DATABASE` | `chain add --database`; default `sqlite` |
 | `INVISI_RPC_DATABASE_URL`, `DATABASE_URL` | `chain add --database-url`; PostgreSQL URL |
 | `INVISI_RPC_LISTEN` | `init/run --listen` |
+| `INVISI_RPC_COMPACT_CURSOR_KEY` | Optional process secret shared by replicas for `invisi_getEvents` cursors. Use 64 hex digits encoding a nonzero 32-byte random key. |
 | `INVISI_RPC_SNAPSHOT_INTERVAL` | `chain add --snapshot-interval` |
 | `INVISI_RPC_SNAPSHOT` | `chain add --snapshot`; local snapshot file |
 | `INVISI_RPC_SNAPSHOT_SHA256` | `chain add --snapshot-sha256`; expected hash |
@@ -172,6 +173,15 @@ export INVISI_RPC_LISTEN=127.0.0.1:8080
 | `INVISI_RPC_SNAPSHOT_OUTPUT` | `snapshot export --output` |
 
 Environment variables are read from the process; `.env` files are not loaded automatically.
+
+## Compact history upgrade
+
+1. Back up the database, stop old writers and drain readers before starting a new binary. Opening the database can initiate an upgrade, including through administrative commands. Allow time for index creation and a full pass over the stored history.
+2. Open the store with one new process. Both backends initialize fresh deployments at index format 5. A format-4 deployment reads its full contiguous history in batches of up to 128 blocks, targeting at most 8 MiB of source data per batch while always keeping an individual block intact. The service reuses the original logs, checks the checkpoint and writes the version only after validation. Startup waits for this work. An interrupted migration rechecks the history on restart and reuses matching fragments. Restore missing original data or rebuild from a trusted source if checks fail. Keep older binaries offline.
+3. Roll out the same version and cursor secret on every replica. Omission selects a random process key, so a restart or replica switch can invalidate an outstanding cursor. This version binds the effective endpoint in the cursor. Discard earlier development cursors and resume from verified coverage. Rotate all replicas together after rebuilding history with changed contents or fragment boundaries.
+4. Wait for a successful background verification. Before accepting traffic, query a known finalized interval with `invisi_getEvents` and its end hash. Check the returned coverage. An automatic request can legitimately return partial or no coverage while the live native heads from `invisi_getStatus` lead the locally accepted anchor. If verification stalls, check the worker logs and durable conflict flag. Rollback to an older binary requires restoring its compatible database backup.
+
+The current snapshot format stays at 4. Import into an empty store regenerates compact rows from original logs. The chain checkpoint, event projections and compact fragments share a single write transaction. Avoid manual edits to indexed blocks.
 
 ## Database selection and chain isolation
 

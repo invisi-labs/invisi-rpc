@@ -2,6 +2,21 @@ CREATE TABLE IF NOT EXISTS invisi_blocks (
  deployment text NOT NULL, number bigint NOT NULL, hash bytea NOT NULL, parent_hash bytea NOT NULL, batch jsonb NOT NULL,
  PRIMARY KEY(deployment,number)
 );
+CREATE TABLE IF NOT EXISTS invisi_compact_blocks (
+ deployment text NOT NULL, format_version integer NOT NULL, block_number bigint NOT NULL,
+ part integer NOT NULL CHECK(part>=0), parts integer NOT NULL CHECK(parts>part),
+ tx_count integer NOT NULL CHECK(tx_count>0), event_count integer NOT NULL CHECK(event_count>0),
+ compact_bytes bigint NOT NULL CHECK(compact_bytes>0), oversize integer NOT NULL DEFAULT 0 CHECK(oversize IN (0,1)),
+ compact_data bytea,
+ CHECK((oversize=0 AND compact_data IS NOT NULL AND octet_length(compact_data)=compact_bytes)
+    OR (oversize=1 AND compact_data IS NULL AND part=0 AND parts=1)),
+ PRIMARY KEY(deployment,block_number,format_version,part),
+ FOREIGN KEY(deployment,block_number) REFERENCES invisi_blocks(deployment,number) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS invisi_compact_scan ON invisi_compact_blocks
+ (deployment,format_version,block_number,part,parts,compact_bytes,event_count,oversize);
+CREATE INDEX IF NOT EXISTS invisi_nonempty_log_heights ON invisi_blocks(deployment,number)
+ WHERE jsonb_typeof(batch -> 'logs') = 'array' AND (batch -> 'logs' -> 0) IS NOT NULL;
 CREATE TABLE IF NOT EXISTS invisi_trees (
  deployment text NOT NULL, tree_id bigint NOT NULL, block_number bigint NOT NULL,
  PRIMARY KEY(deployment,tree_id), FOREIGN KEY(deployment,block_number) REFERENCES invisi_blocks ON DELETE CASCADE

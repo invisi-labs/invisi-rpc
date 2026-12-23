@@ -12,6 +12,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/invisi-labs/invisi-rpc/internal/finality"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
 	"github.com/invisi-labs/invisi-rpc/internal/storage"
@@ -258,6 +259,14 @@ func (c *publicationRangeChain) HeaderByNumber(ctx context.Context, n *big.Int) 
 
 type creatingTreeDecoder struct{}
 
+func useCreatingTreeDecoder(ix *Indexer, chain *fakeChain) {
+	ix.Decoder = creatingTreeDecoder{}
+	chain.logs = []types.Log{{
+		Address: ix.Deployment.Protocol, BlockNumber: 2, BlockHash: chain.headers[2].Hash(), TxHash: common.HexToHash("0x1"),
+		Topics: []common.Hash{crypto.Keccak256Hash([]byte("TreeCreated(uint256)")), common.HexToHash("1")}, Data: []byte{},
+	}}
+}
+
 func (creatingTreeDecoder) Decode(b model.Block, logs []types.Log) (model.Batch, error) {
 	return model.Batch{Block: b, Logs: logs, CreatedTrees: []uint64{1}}, nil
 }
@@ -276,7 +285,7 @@ func TestPublicationFenceDuringSQLiteRootValidation(t *testing.T) {
 	reader := &finality.Reader{RPC: publicationFinalityRPC{chain.headers[2]}, Store: anchors}
 	ix.Finality = reader
 	ix.Store = disk
-	ix.Decoder = creatingTreeDecoder{}
+	useCreatingTreeDecoder(ix, chain)
 	fenced := make(chan error, 1)
 	called := false
 	blocked := false
@@ -321,7 +330,7 @@ func TestPublicationSQLiteRootValidationFencesSameDatabase(t *testing.T) {
 	reader := &finality.Reader{RPC: publicationFinalityRPC{chain.headers[2]}, Store: disk}
 	ix.Finality = reader
 	ix.Store = disk
-	ix.Decoder = creatingTreeDecoder{}
+	useCreatingTreeDecoder(ix, chain)
 	fenced := make(chan error, 1)
 	observed := make(chan error, 1)
 	disk.SetRootValidator(func(context.Context, model.Root) error {
@@ -350,8 +359,13 @@ func TestPublicationSQLiteRootValidationFencesSameDatabase(t *testing.T) {
 		}
 	})
 	progress, err := ix.Step(ctx)
-	if errFence := <-fenced; errFence != nil {
-		t.Fatal(errFence)
+	select {
+	case errFence := <-fenced:
+		if errFence != nil {
+			t.Fatal(errFence)
+		}
+	case <-ctx.Done():
+		t.Fatalf("fence not reached: %v", err)
 	}
 	if progress || !errors.Is(err, finality.ErrFinalityConflict) {
 		t.Fatalf("same-database fence failed: progress=%v err=%v", progress, err)

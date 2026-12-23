@@ -1,0 +1,117 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/invisi-labs/invisi-rpc/internal/compact"
+)
+
+func TestCompactAutoRange(t *testing.T) {
+	for _, driver := range []string{"sqlite", "postgres"} {
+		t.Run(driver, func(t *testing.T) {
+			ctx := context.Background()
+			s := openRangeBackend(t, driver).(compactReadBackend)
+			blocks := headerBatches()
+			// Height 10 is empty, 11 is finalized, 12 is indexed only, 13 is unknown.
+			blocks[1] = withSourceLog(blocks[1], testProtocolAddress)
+			blocks[2] = withSourceLog(blocks[2], testProtocolAddress)
+			if err := s.ApplyRange(ctx, blocks, nil); err != nil {
+				t.Fatal(err)
+			}
+			reject := func(q compact.Query, want error) {
+				t.Helper()
+				p, err := s.CompactPage(ctx, q)
+				if !errors.Is(err, want) || p.Covered != nil || p.Next != nil || len(p.Blocks) != 0 {
+					t.Fatalf("%+v got %+v, %v, want %v", q, p, err, want)
+				}
+			}
+			wait := compact.Query{FromBlock: 12, ToBlock: 13, Direction: "backward"}
+			reject(wait, compact.ErrNotReady)
+			if err := s.SaveFinalizedAnchorAt(ctx, blocks[1].Block, &blocks[2].Block); err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{"forward", "backward"} {
+				for lo := uint64(10); lo <= 13; lo++ {
+					for hi := lo; hi <= 13; hi++ {
+						q := compact.Query{FromBlock: lo, ToBlock: hi, Direction: dir}
+						p, err := s.CompactPage(ctx, q)
+						end := min(hi, 11)
+						hash := blocks[end-10].Block.Hash
+						if err != nil || p.Anchor != (compact.Anchor{Height: end, Hash: hash}) || p.Next != nil || p.Blocks == nil {
+							t.Fatalf("%+v inconsistent page %+v, %v", q, p, err)
+						}
+						if lo > end {
+							if p.Covered != nil || len(p.Blocks) != 0 {
+								t.Fatalf("%+v unverified interval was covered: %+v", q, p)
+							}
+							continue
+						}
+						if p.Covered == nil || *p.Covered != (compact.Covered{From: lo, Through: end, EndHash: hash}) {
+							t.Fatalf("%+v unexpected coverage %+v", q, p.Covered)
+						}
+						if end == 10 {
+							if len(p.Blocks) != 0 {
+								t.Fatal("empty interval returned changes")
+							}
+							continue
+						}
+						var b struct{ Height uint64 }
+						if len(p.Blocks) != 1 || json.Unmarshal(p.Blocks[0], &b) != nil || b.Height != 11 {
+							t.Fatalf("%+v wrong changes %s", q, p.Blocks)
+						}
+					}
+				}
+			}
+			reject(compact.Query{FromBlock: 10, ToBlock: 12, Direction: "forward", BlockHash: blocks[2].Block.Hash}, compact.ErrNotReady)
+			reject(compact.Query{FromBlock: 10, ToBlock: 12, Direction: "forward", Next: &compact.Position{Height: 11}}, compact.ErrAnchor)
+			if err := s.MarkFinalityConflict(ctx); err != nil {
+				t.Fatal(err)
+			}
+			reject(wait, compact.ErrConflict)
+		})
+	}
+}
+
+func TestCompactAutoSnapshotAdvance(t *testing.T) {
+	for _, driver := range []string{"sqlite", "postgres"} {
+		for _, dir := range []string{"forward", "backward"} {
+			t.Run(driver+"/"+dir, func(t *testing.T) {
+				ctx := context.Background()
+				s := openRangeBackend(t, driver).(compactReadBackend)
+				blocks := headerBatches()
+				blocks[2] = withSourceLog(blocks[2], testProtocolAddress)
+				if err := s.ApplyRange(ctx, blocks, nil); err != nil {
+					t.Fatal(err)
+				}
+				first, tip := blocks[1].Block, blocks[2].Block
+				if err := s.SaveFinalizedAnchorAt(ctx, first, &tip); err != nil {
+					t.Fatal(err)
+				}
+				snapshots := 0
+				read := func(ctx context.Context, inspect func(compactSnapshot) error) error {
+					snapshots++
+					if snapshots == 2 {
+						if err := s.SaveFinalizedAnchorAt(ctx, tip, &tip); err != nil {
+							return err
+						}
+					}
+					return s.readCompact(ctx, inspect)
+				}
+				q := compact.Query{FromBlock: 10, ToBlock: 13, Direction: dir}
+				p, err := readCompactPage(ctx, read, 10, q)
+				if err != nil || snapshots != 2 || p.Anchor != (compact.Anchor{Height: 11, Hash: first.Hash}) ||
+					p.Covered == nil || *p.Covered != (compact.Covered{From: 10, Through: 11, EndHash: first.Hash}) || len(p.Blocks) != 0 {
+					t.Fatalf("advance changed first snapshot: %+v, %v", p, err)
+				}
+				q.FromBlock = p.Covered.Through + 1
+				p, err = s.CompactPage(ctx, q)
+				if err != nil || p.Covered == nil || *p.Covered != (compact.Covered{From: 12, Through: 12, EndHash: tip.Hash}) || len(p.Blocks) != 1 {
+					t.Fatalf("newly finalized change was skipped: %+v, %v", p, err)
+				}
+			})
+		}
+	}
+}

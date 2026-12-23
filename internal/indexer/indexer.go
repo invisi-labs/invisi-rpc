@@ -83,7 +83,11 @@ func allowedEmitter(d model.Deployment, address common.Address, number uint64) b
 
 // Step processes a bounded finalized history range or one canonical head block.
 // A false result means the indexer is caught up.
-func (i *Indexer) Step(ctx context.Context) (bool, error) {
+func (i *Indexer) Step(ctx context.Context) (progress bool, err error) {
+	// Includes idle polls, range fallback and errors raised inside a commit guard.
+	if worker, ok := i.Finality.(interface{ FinishStep(error) }); ok {
+		defer func() { worker.FinishStep(err) }()
+	}
 	if i.BatchSize > 1 {
 		attempt, e := i.stepRange(ctx)
 		if e != nil || attempt.handled {

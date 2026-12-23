@@ -16,6 +16,7 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/invisi-labs/invisi-rpc/internal/finality"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
+	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 )
 
 type rangeBackend interface {
@@ -25,7 +26,7 @@ type rangeBackend interface {
 
 func openRangeBackend(t *testing.T, backend string) rangeBackend {
 	t.Helper()
-	dep := model.Deployment{ChainID: fmt.Sprintf("range-%d", time.Now().UnixNano()), FromBlock: 10}
+	dep := model.Deployment{ChainID: fmt.Sprintf("range-%d", time.Now().UnixNano()), Protocol: testProtocolAddress, FromBlock: 10}
 	if backend == "postgres" {
 		url := os.Getenv("TEST_DATABASE_URL")
 		if url == "" {
@@ -63,6 +64,7 @@ func testApplyRangeAtomicGuards(t *testing.T, backend string) {
 				blocks[1].Block.Number = 15
 			case "root":
 				blocks[1].CreatedTrees = []uint64{1}
+				blocks[1] = testutil.WithSourceLogs(blocks[1], testProtocolAddress)
 				s.SetRootValidator(func(context.Context, model.Root) error { return errors.New("invalid root") })
 			case "commit_guard":
 				guard = func(context.Context) (func(), error) { return nil, errors.New("chain changed") }
@@ -117,6 +119,8 @@ func TestApplyRangeMatchesSequentialHistory(t *testing.T) {
 				{Block: model.Block{Number: 11, Hash: common.HexToHash("11"), ParentHash: common.HexToHash("10")}, Insertions: []model.Insertion{{TreeID: 1, Commitments: []common.Hash{leaf}}}, Outputs: []model.NoteOutput{{TreeID: 1, Commitment: leaf}}, Nullifiers: []common.Hash{nullifier}},
 				{Block: model.Block{Number: 12, Hash: common.HexToHash("12"), ParentHash: common.HexToHash("11")}},
 			}
+			blocks[0] = testutil.WithSourceLogs(blocks[0], testProtocolAddress)
+			blocks[1] = testutil.WithSourceLogs(blocks[1], testProtocolAddress)
 			for _, b := range blocks {
 				if e := sequential.Apply(ctx, b); e != nil {
 					t.Fatal(e)

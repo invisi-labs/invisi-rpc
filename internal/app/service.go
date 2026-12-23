@@ -2,12 +2,14 @@ package app
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -85,6 +87,8 @@ func CheckAvailability(ctx context.Context, client *ethclient.Client, store stor
 	return nil
 }
 
+const indexStepTimeout = 30 * time.Second
+
 type chainRuntime struct {
 	config          config.Chain
 	client          *ethclient.Client
@@ -129,13 +133,29 @@ func prepareChain(ctx context.Context, c config.Chain, reconcile bool) (runtime 
 	finalityReader := &finality.Reader{RPC: client.Client(), Store: store}
 	ix := &indexer.Indexer{BatchSize: c.IndexBatchSize, Chain: indexer.NewRPCChain(client), Store: store, Decoder: decoder, Deployment: c.Deployment, Finality: finalityReader}
 	checkCtx, done := context.WithTimeout(ctx, 30*time.Second)
-	err = ix.Verify(checkCtx)
-	finalityErr := finalityReader.Check(checkCtx)
+	if err = ix.Verify(checkCtx); err != nil {
+		done()
+		return nil, err
+	}
+	// A replacement may still share the active worker's database at this
+	// point. Probe the upstream without publishing the replacement's status.
+	verify := finalityReader.Verify
+	if !reconcile {
+		verify = finalityReader.Preflight
+	}
+	heads, finalityErr := verify(checkCtx)
+	if finalityErr == nil && heads.Latest.Status == "inconsistent" {
+		finalityErr = errors.New("inconsistent native latest header")
+	}
 	blockedByFinality := finalityErr != nil
 	if blockedByFinality {
+		if !reconcile {
+			done()
+			return nil, fmt.Errorf("replacement finality preflight: %w", finalityErr)
+		}
 		slog.Error("native finality verification failed; indexing paused", "chainId", c.Deployment.ChainID, "error", finalityErr)
 	}
-	if err == nil && !blockedByFinality {
+	if !blockedByFinality {
 		err = CheckAvailability(checkCtx, client, store, c)
 	}
 	var contractVersion string
@@ -171,10 +191,17 @@ func prepareChain(ctx context.Context, c config.Chain, reconcile bool) (runtime 
 	if err != nil {
 		return nil, err
 	}
+	api.CompactCursorKey, err = compactCursorKey()
+	if err != nil {
+		return nil, err
+	}
 	api.Transactions = apirpc.NewSettlementReader(client)
 	api.ChainState = client
 	api.HistoricalHeaders = indexer.NewRPCChain(client)
-	api.Finality = finalityReader
+	api.Finality = finality.LiveVerifier{Reader: finalityReader}
+	api.IndexHealth = func() error {
+		return finalityReader.Health(time.Duration(c.PollSeconds)*time.Second + indexStepTimeout)
+	}
 	handler, err := apirpc.HTTPHandler(api)
 	if err != nil {
 		return nil, err
@@ -224,7 +251,7 @@ func (r *chainRuntime) runIndex(ctx context.Context) {
 	defer ticker.Stop()
 	waiting := false
 	for {
-		stepCtx, finish := context.WithTimeout(ctx, 30*time.Second)
+		stepCtx, finish := context.WithTimeout(ctx, indexStepTimeout)
 		progress, err := r.indexer.Step(stepCtx)
 		finish()
 		if ctx.Err() != nil {
@@ -307,4 +334,20 @@ func VerifySavedState(ctx context.Context, client *ethclient.Client, store stora
 		}
 	}
 	return nil
+}
+
+// A zero key selects the API's random per-process key. Replicas can share
+// an explicit key to let clients resume on any healthy replica.
+func compactCursorKey() ([32]byte, error) {
+	var key [32]byte
+	value, set := os.LookupEnv("INVISI_RPC_COMPACT_CURSOR_KEY")
+	if !set {
+		return key, nil
+	}
+	if len(value) == 64 {
+		if _, err := hex.Decode(key[:], []byte(value)); err == nil && key != ([32]byte{}) {
+			return key, nil
+		}
+	}
+	return [32]byte{}, errors.New("INVISI_RPC_COMPACT_CURSOR_KEY must be a nonzero 32-byte key encoded as 64 hex digits")
 }

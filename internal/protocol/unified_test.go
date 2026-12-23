@@ -41,6 +41,7 @@ func TestUnifiedReceiptFixtures(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
+			assertCompactReceipt(t, c.Context.ProtocolAddress, b)
 			if len(b.Outputs) != c.Expected.OrdinaryNotes || len(b.CreditStates) != c.Expected.CreditStates || len(b.Nullifiers)+len(b.CreditNullifiers) != c.Expected.Nullifiers {
 				t.Fatalf("notes=%d credits=%d nullifiers=%d", len(b.Outputs), len(b.CreditStates), len(b.Nullifiers)+len(b.CreditNullifiers))
 			}

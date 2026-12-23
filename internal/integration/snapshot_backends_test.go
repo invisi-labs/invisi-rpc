@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/invisi-labs/invisi-rpc/internal/model"
 	"github.com/invisi-labs/invisi-rpc/internal/snapshot"
 	"github.com/invisi-labs/invisi-rpc/internal/storage"
+	"github.com/invisi-labs/invisi-rpc/internal/testutil"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -50,13 +50,15 @@ func TestSnapshotSQLitePostgresSQLite(t *testing.T) {
 	destination, err := storage.OpenSQLite(ctx, filepath.Join(t.TempDir(), "destination.sqlite"), dep)
 	must(t, err)
 	defer destination.Close()
-	first := model.Batch{Block: model.Block{Number: 100, Hash: common.HexToHash("0x100")}, CreatedTrees: []uint64{7}, Insertions: []model.Insertion{{TreeID: 7, Commitments: []common.Hash{common.HexToHash("0x1"), common.HexToHash("0x2")}}}, Outputs: []model.NoteOutput{{TreeID: 7, Commitment: common.HexToHash("0x1"), Ciphertext: []byte{1, 2, 3}, Clue: []byte{4, 5, 6}}}, Events: []model.Event{{Name: "Shield", Data: json.RawMessage(`{"amount":3}`)}}, Logs: []types.Log{{Address: dep.Protocol, BlockNumber: 100, BlockHash: common.HexToHash("0x100"), Topics: []common.Hash{common.HexToHash("0x789")}, Data: []byte{1, 2}}}}
+	first := model.Batch{Block: model.Block{Number: 100, Hash: common.HexToHash("0x100")}, CreatedTrees: []uint64{7}, Insertions: []model.Insertion{{TreeID: 7, Commitments: []common.Hash{common.HexToHash("0x1"), common.HexToHash("0x2")}}}, Outputs: []model.NoteOutput{{TreeID: 7, Commitment: common.HexToHash("0x1"), Ciphertext: []byte{1, 2, 3}, Clue: []byte{4, 5, 6}}}, Events: []model.Event{{Name: "Shield", Data: json.RawMessage(`{"amount":3}`)}}}
 	second := model.Batch{Block: model.Block{Number: 101, Hash: common.HexToHash("0x101"), ParentHash: first.Block.Hash}, Insertions: []model.Insertion{{TreeID: 7, Start: 2, Commitments: []common.Hash{common.HexToHash("0x3")}}}, Nullifiers: []common.Hash{common.HexToHash("0xabc")}}
 	owner, token := common.HexToAddress("1"), common.HexToAddress("2")
 	first.CreditStates = []model.CreditState{{TreeID: 7, LeafIndex: 1, Commitment: common.HexToHash("2"), Deliveries: []model.Delivery{{Ciphertext: []byte{1}}, {Ciphertext: []byte{2}}}}}
 	first.Events = append(first.Events, model.Event{Name: "CreditCreated", LogIndex: 1, Data: json.RawMessage(fmt.Sprintf(`{"owner":%q,"token":%q,"grantId":"1"}`, owner.Hex(), token.Hex()))})
 	second.CreditNullifiers = []common.Hash{common.HexToHash("def")}
 	second.Events = []model.Event{{Name: "CreditRevoked", LogIndex: 2, Data: json.RawMessage(fmt.Sprintf(`{"owner":%q,"token":%q,"grantId":"1"}`, owner.Hex(), token.Hex()))}}
+	first = testutil.WithSourceLogs(first, dep.Protocol)
+	second = testutil.WithSourceLogs(second, dep.Protocol)
 	must(t, source.Apply(ctx, first))
 	must(t, source.Apply(ctx, second))
 	originalRoots, err := source.Roots(ctx, 7, 10)

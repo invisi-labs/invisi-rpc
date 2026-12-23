@@ -44,6 +44,7 @@ type Reader struct {
 	mu              sync.Mutex
 	conflicted      bool
 	rangeFence      atomic.Bool
+	health          indexHealth
 	publicationMu   sync.Mutex
 	protectedAnchor *model.Block // protected by publicationMu; never read the store under this lock
 }
@@ -111,7 +112,16 @@ func (r *Reader) sample(ctx context.Context) (Snapshot, Snapshot) {
 	}
 	return out, observed
 }
-func (r *Reader) read(ctx context.Context) (out Snapshot, err error) {
+
+type readMode uint8
+
+const (
+	preflight    readMode = iota // inactive replacement, no writes to the active deployment
+	verifyOnly                   // startup or independent Note confirmation
+	acceptAnchor                 // indexing worker or explicit anchor check
+)
+
+func (r *Reader) read(ctx context.Context, mode readMode) (out Snapshot, err error) {
 	// Safe confirmations also depend on the accepted finalized history. A failed
 	// fence/anchor check must fail closed for both selectors, including store errors.
 	defer func() {
@@ -153,7 +163,9 @@ func (r *Reader) read(ctx context.Context) (out Snapshot, err error) {
 		return out, err
 	}
 	if anchor != nil {
-		r.protectAnchor(*anchor)
+		if mode == acceptAnchor {
+			r.protectAnchor(*anchor)
+		}
 		canonical := r.header(ctx, hexutil.EncodeUint64(anchor.Number))
 		if canonical.Block == nil {
 			out.Finalized = Head{Status: canonical.Status}
@@ -165,6 +177,9 @@ func (r *Reader) read(ctx context.Context) (out Snapshot, err error) {
 		}
 		if (observedFinalized != nil && observedFinalized.Number == anchor.Number && !same(anchor, observedFinalized)) || !same(anchor, canonical.Block) {
 			invalidate(&out.Finalized)
+			if mode == preflight {
+				return out, ErrFinalityConflict
+			}
 			r.conflicted = true
 			r.setRangeFence()
 			if err := r.Store.MarkFinalityConflict(ctx); err != nil {
@@ -174,8 +189,16 @@ func (r *Reader) read(ctx context.Context) (out Snapshot, err error) {
 		}
 		if (observedFinalized != nil && observedFinalized.Number < anchor.Number) || (observedLatest != nil && observedLatest.Number < anchor.Number) {
 			out.Finalized = Head{Status: "unavailable"}
+			r.health.observe(false)
 			return out, errors.New("upstream finality is behind accepted anchor")
 		}
+	}
+	if mode != acceptAnchor {
+		if r.rangeFence.Load() {
+			invalidate(&out.Finalized)
+			return out, ErrFinalityConflict
+		}
+		return out, nil
 	}
 	if out.Finalized.Block != nil && (anchor == nil || !same(anchor, out.Finalized.Block)) {
 		if store, ok := r.Store.(interface {
@@ -222,18 +245,33 @@ func (r *Reader) read(ctx context.Context) (out Snapshot, err error) {
 	}
 	return out, nil
 }
+
+// Preflight must not fence a live deployment on behalf of an untrusted
+// replacement upstream. The active worker retains ownership until handover.
+func (r *Reader) Preflight(ctx context.Context) (Snapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.read(ctx, preflight)
+}
+
+// Verify authenticates native heads without publishing a new anchor or worker
+// status. A proven conflict still raises the persistent fence.
+func (r *Reader) Verify(ctx context.Context) (Snapshot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.read(ctx, verifyOnly)
+}
+
 func (r *Reader) Read(ctx context.Context) Snapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out, _ := r.read(ctx)
+	out, _ := r.read(ctx, acceptAnchor)
 	return out
 }
 
 // Check prevents indexing from rolling back history accepted as finalized, even after restart.
 func (r *Reader) Check(ctx context.Context) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out, err := r.read(ctx)
+	out, err := r.checkIndex(ctx)
 	if err == nil && out.Latest.Status == "inconsistent" {
 		return errors.New("inconsistent native latest header")
 	}
